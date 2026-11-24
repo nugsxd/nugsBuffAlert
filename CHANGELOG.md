@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.1
+
+- **Alerts no longer vanish when someone else changes spec.** The game announces a
+  spec change for every unit it knows about: party and raid members, arena
+  opponents, nameplates, your target. Each one was treated as your own swap, which
+  takes every alert off the screen at once. So an alert showing when anybody nearby
+  changed spec simply disappeared. In a solo shuffle that is a dozen or so times a
+  round. Only your own spec change counts now.
+
 ## 1.4.0
 
 - **Runs on WoW Forever.** The addon now declares both 12.1.5 and 1.60.1, so one build

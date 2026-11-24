@@ -1463,7 +1463,9 @@ function Watch:Init()
     local misc = CreateFrame("Frame")
     misc:RegisterEvent("PLAYER_TARGET_CHANGED")
     misc:RegisterEvent("PLAYER_FOCUS_CHANGED")
-    misc:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+    -- Yours only: plainly registered, this fires for every party member, arena
+    -- opponent and nameplate too.
+    misc:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
     -- A talent swap changes which ability a cooldown entry overrides to, so the id
     -- lists the tracked set was built from go stale without the spec changing at all.
     misc:RegisterEvent("TRAIT_CONFIG_UPDATED")
