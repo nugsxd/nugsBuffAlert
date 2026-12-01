@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.2
+
+- **Updated for patch 12.1.7.** No behaviour changes — this marks the addon as current
+  so the client stops reporting it out of date.
+
 ## 1.4.1
 
 - **Alerts no longer vanish when someone else changes spec.** The game announces a
