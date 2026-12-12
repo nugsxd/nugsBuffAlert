@@ -702,6 +702,15 @@ NBA.defaults = {
     -- Watch.lua. This makes it visible and invisible at the same time, which is the
     -- only way to have the bridge without the bar.
     fadeCooldownManager = false,
+    -- Every alert comes off the screen while flying, in a vehicle or in a pet battle.
+    -- All on by default - the user's call was that this is a necessity, not a taste.
+    -- The states are read by the shared nugsHide.lua, which loads before this file;
+    -- copied rather than referenced so nothing can write through into its table.
+    hideWhen      = (function()
+        local t = {}
+        for k, v in pairs(NBA.HIDE_DEFAULTS or {}) do t[k] = v end
+        return t
+    end)(),
     alerts        = {},
     order         = {},
     nextID        = 1,
@@ -997,5 +1006,14 @@ events:SetScript("OnEvent", function(_, event, arg1)
         NBA.Watch:Init()
         InitTooltips()
         if NBA.InitOptions then NBA.InitOptions() end
+
+        -- Flying, a vehicle, a pet battle. nugsHide.lua only reports; Display decides
+        -- what that means for the alerts. The options are read through NBA.db every
+        -- time, never captured: a profile copy replaces the hideWhen table under us.
+        if NBA.WatchHide and not NBA.hideWatcher then
+            NBA.hideWatcher = NBA.WatchHide(
+                function() return NBA.db and NBA.db.hideWhen end,
+                function() NBA.Display:UpdateHidden() end)
+        end
     end
 end)

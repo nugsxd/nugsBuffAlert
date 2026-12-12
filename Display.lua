@@ -42,6 +42,46 @@ local unlocked = false
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 --------------------------------------------------------------------------------
+-- Hiding while flying, in a vehicle or in a pet battle
+--
+-- Every alert frame hangs off this one holder, and the holder's OPACITY is the
+-- switch. Nothing below it is shown, hidden or stopped, so whatever the alerts were
+-- doing they carry on doing unseen - a flash that fires in the air plays out and is
+-- gone by the time you land, a held alert is still held, and the moment the reason
+-- clears every frame is exactly where it would have been. Hiding the holder instead
+-- would freeze their animations mid-way and replay a stale flash on landing.
+--
+-- It never takes the mouse: an alert only does while unlocked, and unlocked wins.
+-- Sounds and speech are not touched - this is about what is on the screen.
+--------------------------------------------------------------------------------
+
+local holder = CreateFrame("Frame", "nugsBuffAlertHolder", UIParent)
+holder:SetAllPoints(UIParent)
+Display.holder = holder
+
+-- A test fired from the settings window is shown even in the air, for as long as
+-- the flash takes. Pressing Test and seeing nothing would read as a broken alert.
+local testUntil = 0
+
+function Display:HiddenBy()
+    if not (NBA.db and NBA.HideReason) then return nil end
+    return NBA.HideReason(NBA.db.hideWhen)
+end
+
+function Display:UpdateHidden()
+    local hidden = self:HiddenBy() and not unlocked and GetTime() >= testUntil
+    holder:SetAlpha(hidden and 0 or 1)
+end
+
+local function ShowTestsFor(seconds)
+    testUntil = math.max(testUntil, GetTime() + seconds)
+    Display:UpdateHidden()
+    if C_Timer and C_Timer.After then
+        C_Timer.After(seconds + 0.05, function() Display:UpdateHidden() end)
+    end
+end
+
+--------------------------------------------------------------------------------
 -- Position
 --------------------------------------------------------------------------------
 
@@ -82,7 +122,9 @@ end
 --------------------------------------------------------------------------------
 
 local function BuildFrame(id)
-    local f = CreateFrame("Frame", "nugsBuffAlertFrame" .. id, UIParent)
+    -- Parented to the holder, not UIParent, so the hide above reaches it. The holder
+    -- covers UIParent at scale 1, so positions and scales mean what they always did.
+    local f = CreateFrame("Frame", "nugsBuffAlertFrame" .. id, holder)
     f:SetSize(64, 64)
     -- So an alert cannot be dragged half off the edge and then be unreachable.
     f:SetClampedToScreen(true)
@@ -523,27 +565,39 @@ function Display:ToggleLock(lock)
         end
     end
 
+    -- Placing wins over the hide: frames you are dragging stay visible in the air.
+    self:UpdateHidden()
+
     if NBA.OnLockChanged then NBA.OnLockChanged(lock) end
 end
 
 function Display:IsUnlocked() return unlocked end
+
+-- How long a test of this alert is on screen, for the hide override above.
+local function TestLength(a)
+    return (a.fadeIn or 0.15) + (a.hold or 1.2) + (a.fadeOut or 0.45)
+end
 
 -- Preview one alert exactly as it will appear, without waiting for the buff.
 function Display:Test(id)
     local a = NBA.db.alerts[id]
     if not a then return end
     if unlocked then self:ToggleLock(true) end
+    ShowTestsFor(TestLength(a))
     self:Fire(id, a, "test", nil)
 end
 
 function Display:TestAll()
     if unlocked then self:ToggleLock(true) end
+    local longest = 0
     for _, id in ipairs(NBA.db.order) do
         local a = NBA.db.alerts[id]
         if a and a.enabled and NBA.AlertAppliesHere(a) then
+            longest = math.max(longest, TestLength(a))
             self:Fire(id, a, "test", nil)
         end
     end
+    if longest > 0 then ShowTestsFor(longest) end
 end
 
 -- Re-lay every live frame. Called from the options window on any change, so a
@@ -588,6 +642,7 @@ function Display:Init()
     -- would do nothing visible.
     unlocked = false
     if NBA.db then NBA.db.locked = true end
+    self:UpdateHidden()
 
     local f = CreateFrame("Frame")
     f:RegisterEvent("PLAYER_REGEN_DISABLED")

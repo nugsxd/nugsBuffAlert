@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.5.0
+
+- **Alerts get out of the way while flying, in a vehicle and in a pet battle.**
+  Take off, climb into a vehicle or start a pet battle and no alert is drawn; land,
+  get out or finish the battle and they are back. Flight paths count as flying.
+  Standing on the ground on a flying mount does not.
+
+  Nothing is paused while they are hidden. A proc that flashes in the air plays out
+  unseen rather than popping up when you land, and an alert that holds while a buff
+  is up is still there when you come down if the buff is. Sounds and spoken cues are
+  not affected - this is only about the screen.
+
+  All three are on by default and each can be switched off on its own, on the
+  **Place** tab under **Hide every alert**. Unlocking to move your alerts, and the
+  Test buttons, still show them in the air.
+
 ## 1.4.2
 
 - **Updated for patch 12.1.7.** No behaviour changes — this marks the addon as current

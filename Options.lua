@@ -2170,6 +2170,25 @@ local function BuildPlacePanel(parent)
     sink[#sink + 1] = cdmNote
     right:Add(cdmNote, 54, Always)
 
+    -- Every alert, not the selected one, which the header says. Placing and the Test
+    -- buttons still show them, or nothing could be set up on a flying mount.
+    right:Header("Hide every alert", Always)
+
+    for _, opt in ipairs(NBA.HIDE_OPTIONS or {}) do
+        local key = opt.key
+        right:Add(Check(parent, opt.label,
+            function() return NBA.db and NBA.db.hideWhen and NBA.db.hideWhen[key] end,
+            function(v)
+                NBA.db.hideWhen = NBA.db.hideWhen or {}
+                NBA.db.hideWhen[key] = v and true or false
+                if NBA.RecheckHide then NBA.RecheckHide() end
+                NBA.Display:UpdateHidden()
+            end,
+            opt.tip), ROW_H, Always)
+    end
+
+    right:Hint("Only what is on the screen. A sound or a spoken cue still plays.", Always)
+
     right:Header("Tooltips", Always)
 
     right:Add(Check(parent, "Show spell ids on tooltips",
