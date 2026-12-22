@@ -501,11 +501,16 @@ local function EditBox(parent, h, onEnter, placeholder, onChanged)
     eb:SetFontObject("GameFontHighlightSmall")
     eb:SetTextInsets(6, 6, 0, 0)
     Backdrop(eb, C.input, 1)
-    eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    eb:SetScript("OnEscapePressed", function(self)
+        if self.nugsBefore then self:SetText(self.nugsBefore) end
+        self:ClearFocus()
+    end)
     eb:SetScript("OnEnterPressed", function(self)
+        self.nugsBefore = nil
         self:ClearFocus()
         if onEnter then onEnter(self:GetText()) end
     end)
+    eb.nugsCommit = onEnter
 
     local ph
     if placeholder then
@@ -524,6 +529,25 @@ local function EditBox(parent, h, onEnter, placeholder, onChanged)
     update()
 
     return eb
+end
+
+-- For a box that holds a setting: clicking away keeps what was typed, the way Enter
+-- does, and Escape puts back what was there. `quiet` tells the box not to play or say
+-- the result, which only Enter asks for.
+local function CommitOnBlur(eb)
+    eb:HookScript("OnEditFocusGained", function(self) self.nugsBefore = self:GetText() end)
+    eb:HookScript("OnEditFocusLost", function(self)
+        local before = self.nugsBefore
+        self.nugsBefore = nil
+        if before and self:GetText() ~= before then self.nugsCommit(self:GetText(), true) end
+    end)
+end
+
+-- Typing belongs to the alert it was typed for, so it is settled before another one
+-- is selected.
+local function SettleTyping()
+    local box = GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
+    if box and box.nugsCommit then box:ClearFocus() end
 end
 
 -- Wheel-scrolled area: no Blizzard scroll template, just a child frame we shift plus
@@ -707,6 +731,21 @@ local function SafePropagate(frame, value)
     frame:SetPropagateKeyboardInput(value)
 end
 
+-- Listen for Escape, but never at the price of the keyboard. A frame that listens
+-- without passing keys on swallows all of them, and passing them on cannot be switched
+-- on in combat - so one first built mid-fight stays deaf until it is next opened.
+local function ListenForKeys(frame)
+    local function listen()
+        if frame.nugsListening or InCombatLockdown() then return end
+        frame.nugsListening = true
+        frame:SetPropagateKeyboardInput(true)
+        frame:EnableKeyboard(true)
+    end
+    frame:EnableKeyboard(false)
+    frame:HookScript("OnShow", listen)
+    listen()
+end
+
 -- Shared behaviour for every floating list: closes when you click away from it,
 -- closes on Escape, and never outlives the window it belongs to.
 --
@@ -725,8 +764,7 @@ local function AttachPopupBehaviour(popup)
     -- for every other key, so this never swallows movement or typing; it is turned off
     -- only for the Escape actually being handled, which is what stops the same press
     -- also reaching CloseSpecialWindows and shutting the window.
-    popup:EnableKeyboard(true)
-    SafePropagate(popup, true)
+    ListenForKeys(popup)
     popup:SetScript("OnKeyDown", function(self, key)
         if key == "ESCAPE" and not InCombatLockdown() then
             SafePropagate(self, false)
@@ -758,6 +796,9 @@ local function AttachPopupBehaviour(popup)
         SafePropagate(self, true)
         catcher:Hide()
     end)
+    -- Frames are born shown, so without this the first opening is not a change and
+    -- nothing above runs for it.
+    popup:Hide()
     return popup
 end
 
@@ -1037,6 +1078,7 @@ end
 --------------------------------------------------------------------------------
 
 local function SelectAlert(id)
+    SettleTyping()
     selectedID = id
     RebuildAlertList()
     NBA.RefreshOptions()
@@ -1373,8 +1415,7 @@ local function BuildPicker(parent)
     -- on for every other key, so this never swallows movement or typing; it is turned
     -- off only for the Escape actually being handled, which is what stops the same
     -- press also reaching CloseSpecialWindows and shutting the whole window.
-    f:EnableKeyboard(true)
-    SafePropagate(f, true)
+    ListenForKeys(f)
     f:SetScript("OnKeyDown", function(self, key)
         if key == "ESCAPE" and not InCombatLockdown() then
             SafePropagate(self, false)
@@ -1687,6 +1728,7 @@ local function BuildAlertPanel(parent)
             stackBox:SetText((a.minStacks or 0) > 0 and tostring(a.minStacks) or "")
         end
     end
+    CommitOnBlur(stackBox)
     sink[#sink + 1] = stackBox
     left:Add(stackBox, 26, Selected)
 
@@ -1737,7 +1779,7 @@ local function BuildAlertPanel(parent)
         function() return A() and A().specID or 0 end,
         function(v) A().specID = v end), ROW_H, Selected)
 
-    left:Hint("Alerts are shared across your characters. Pinning one to a spec keeps a "
+    left:Hint("Alerts belong to this character. Pinning one to a spec keeps a "
               .. "Retribution proc off your Holy bars without deleting it.", Selected)
 
     left:Header("Name", Always)
@@ -1751,6 +1793,7 @@ local function BuildAlertPanel(parent)
         local a = A()
         if a and not nameBox:HasFocus() then nameBox:SetText(a.name or "") end
     end
+    CommitOnBlur(nameBox)
     sink[#sink + 1] = nameBox
     left:Add(nameBox, 26, Selected)
 
@@ -1836,11 +1879,11 @@ local function BuildSoundPanel(parent)
 
     wide:Header("A sound for this alert", Always)
 
-    local soundBox = EditBox(parent, 22, function(text)
+    local soundBox = EditBox(parent, 22, function(text, quiet)
         local a = A()
         if not a then return end
         a.sound = text or ""
-        if a.sound ~= "" then
+        if a.sound ~= "" and not quiet then
             local played = NBA.PlayAlertSound(a.sound, a.soundChan)
             if played == false then
                 NBA.Print("that sound file did not play - check the path.")
@@ -1851,6 +1894,7 @@ local function BuildSoundPanel(parent)
         local a = A()
         if a and not soundBox:HasFocus() then soundBox:SetText(a.sound or "") end
     end
+    CommitOnBlur(soundBox)
     sink[#sink + 1] = soundBox
     wide:Add(soundBox, 26, Selected)
 
@@ -1881,10 +1925,11 @@ local function BuildSoundPanel(parent)
         .. "not have to be learned the way a sound effect does, and it carries when the "
         .. "alert is somewhere you are not looking."), ROW_H, Selected)
 
-    local speakBox = EditBox(parent, 22, function(text)
+    local speakBox = EditBox(parent, 22, function(text, quiet)
         local a = A()
         if not a then return end
         a.speakText = text or ""
+        if quiet then return end
         local said, why = NBA.Speak(NBA.SpokenText(a))
         if said == false then
             NBA.Print("nothing was said - " .. tostring(why)
@@ -1895,6 +1940,7 @@ local function BuildSoundPanel(parent)
         local a = A()
         if a and not speakBox:HasFocus() then speakBox:SetText(a.speakText or "") end
     end
+    CommitOnBlur(speakBox)
     sink[#sink + 1] = speakBox
     wide:Add(speakBox, 26, function() local a = A() return a and a.speak end)
 
@@ -2006,6 +2052,7 @@ local function BuildLookPanel(parent)
         local a = A()
         if a and not textBox:HasFocus() then textBox:SetText(a.text or "") end
     end
+    CommitOnBlur(textBox)
     sink[#sink + 1] = textBox
     left:Add(textBox, 26, ShowsText)
 
@@ -2121,8 +2168,8 @@ local function BuildPlacePanel(parent)
     -------------------------------------------------------------------- right
     right:Header("Copy this alert's look", Always)
 
-    right:Hint("Takes everything except the spell, the name, the unit and the position, "
-               .. "and puts it on every other alert. There is no shared style to inherit "
+    right:Hint("Takes how it looks and sounds - not the spell, when it fires, what it "
+               .. "says or where it sits - and puts that on every other alert. There is no shared style to inherit "
                .. "from on purpose - this button is the shortcut instead.", Selected)
 
     local copyBtn = Button(parent, "Apply this look to every alert", 200, 24, function()
@@ -2522,8 +2569,7 @@ local function BuildMoveBar()
             SafePropagate(self, true)
         end
     end)
-    f:EnableKeyboard(true)
-    SafePropagate(f, true)
+    ListenForKeys(f)
 
     moveBar = f
     return f
@@ -2543,7 +2589,7 @@ end
 -- with. That path is a fresh call and passes the guard.
 local inLockChange = false
 
-function NBA.OnLockChanged(locked)
+function NBA.OnLockChanged(locked, inCombat)
     if inLockChange then return end
     inLockChange = true
 
@@ -2555,8 +2601,8 @@ function NBA.OnLockChanged(locked)
     else
         if moveBar then moveBar:Hide() end
         -- Only reopened if it was open to begin with. Unlocking from the slash command
-        -- should not conjure a settings window on locking.
-        if windowWasOpen and window then
+        -- should not conjure a settings window on locking, and neither should a pull.
+        if windowWasOpen and window and not inCombat then
             window:Show()
             NBA.RefreshOptions()
         end

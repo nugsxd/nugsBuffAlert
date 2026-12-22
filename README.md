@@ -24,7 +24,7 @@ shrink: an alert has a position and a look, and that is all.
   rely on it.
 - Spell picker driven by Blizzard's own tracked list for your spec and by the auras
   actually on you, plus spell ids on tooltips.
-- Alerts are shared across characters, can be pinned to a spec, and the list is
+- Each character keeps its own alerts, they can be pinned to a spec, and the list is
   grouped by spec and folds up.
 - Its own anchor per alert; unlock, drag, lock.
 - LibSharedMedia fonts and sounds when it is loaded. Part of the nugs suite, and

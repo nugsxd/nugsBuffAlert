@@ -97,9 +97,20 @@ local function AnchorPoint(anchor)
     return x, y
 end
 
+-- A SetPoint offset is measured in the frame's own scale, so it is divided out here:
+-- the saved x and y are screen units, and neither the alert's scale nor the pop may
+-- move it off them.
 local function PlaceFrame(f, a)
+    local s = f.nugsScale or 1
     f:ClearAllPoints()
-    f:SetPoint("CENTER", UIParent, a.anchor or "CENTER", a.x or 0, a.y or 0)
+    f:SetPoint("CENTER", UIParent, a.anchor or "CENTER", (a.x or 0) / s, (a.y or 0) / s)
+end
+
+local function ScaleFrame(f, a, scale)
+    if f.nugsScale == scale then return end
+    f.nugsScale = scale
+    f:SetScale(scale)
+    PlaceFrame(f, a)
 end
 
 -- Turns wherever the player dragged the frame to back into an offset from its own
@@ -236,7 +247,7 @@ local function Layout(f, a)
     local showText = (a.show == "text" or a.show == "both")
 
     f:SetFrameStrata(a.strata or "HIGH")
-    f:SetScale(a.scale or 1)
+    ScaleFrame(f, a, a.scale or 1)
 
     -- Icon
     local size = a.iconSize or 48
@@ -374,13 +385,15 @@ end
 -- already bound. On 12.1 an id arriving by way of the Cooldown Manager is secret, and
 -- comparing two secrets is a hard error - so the comparison runs on plain copies.
 --
--- A secret id therefore compares as nil-to-nil and skips the rebind. That is the
--- right way round: the binding it would redo is the one already showing the correct
--- aura, and a missed rebind costs nothing visible, while an error costs the alert.
+-- A secret id is bound once per appearance under a stand-in, because nothing bound yet
+-- and bound to something unreadable are different things: treating both as nil left
+-- those alerts with no sweep at all. After that it is left alone - the binding it would
+-- redo is the one already showing the correct aura.
 local function ApplyAuraExtras(f, a, instanceID)
-    local pid = NBA.Plain(instanceID)
-    if f.boundInstance ~= pid then
-        f.boundInstance = pid
+    local key = NBA.Plain(instanceID)
+    if key == nil then key = (instanceID ~= nil) and "unreadable" or "none" end
+    if f.boundInstance ~= key then
+        f.boundInstance = key
         BindAura(f, a, instanceID)
     end
     ApplyStacks(f, a, instanceID)
@@ -430,12 +443,13 @@ local function Advance(f, dt)
         if p >= 1 then
             f:Hide()
             f:SetScript("OnUpdate", nil)
+            f.testing = nil
             return
         end
     end
 
     f:SetAlpha(alpha * (a.alpha or 1))
-    f:SetScale((a.scale or 1) * pop)
+    ScaleFrame(f, a, (a.scale or 1) * pop)
 end
 
 local function Run(f)
@@ -456,7 +470,10 @@ function Display:Fire(id, a, kind, instanceID)
     f.boundInstance = nil
     ApplyAuraExtras(f, a, instanceID)
 
-    f.holding = (a.mode == "hold" and a.trigger == "gain")
+    -- A test always plays through and leaves: nothing is watching that would take a
+    -- held one down again.
+    f.testing = (kind == "test") or nil
+    f.holding = (a.mode == "hold" and a.trigger == "gain" and not f.testing) or nil
     f.phase   = "in"
     f.t       = 0
     f:SetAlpha(0)
@@ -481,6 +498,8 @@ function Display:Hold(id, a, instanceID)
     local f = FrameFor(id)
     if not f:IsShown() then
         Layout(f, a)
+        f.boundInstance = nil
+        f.testing = nil
         f.holding = true
         f.phase   = "in"
         f.t       = 0
@@ -490,8 +509,12 @@ function Display:Hold(id, a, instanceID)
         if a.sound and a.sound ~= "" then
             NBA.PlayAlertSound(a.sound, a.soundChan)
         end
+        if a.speak then
+            NBA.Speak(NBA.SpokenText(a))
+        end
     elseif f.phase == "out" then
         -- It came back mid-fade. Snap to full rather than finish dying first.
+        f.testing = nil
         f.holding = true
         f.phase   = "in"
         f.t       = (a.fadeIn or 0.15) * (1 - f:GetAlpha())
@@ -502,16 +525,24 @@ end
 
 function Display:Stop(id)
     local f = frames[id]
-    if not f or not f:IsShown() then return end
-    if f.phase == "out" then return end
+    if not f or not f:IsShown() or unlocked then return end
+    if f.phase == "out" or f.testing then return end
     f.holding = false
     f.phase   = "out"
     f.t       = 0
     Run(f)
 end
 
+-- Takes down an alert that is up because something is TRUE, and leaves a flash that is
+-- playing itself out alone.
+function Display:StopHeld(id)
+    local f = frames[id]
+    if f and f.holding then self:Stop(id) end
+end
+
 function Display:StopAll()
     for _, f in pairs(frames) do
+        f.holding, f.testing = nil, nil
         f:Hide()
         f:SetScript("OnUpdate", nil)
         f.phase = nil
@@ -523,7 +554,7 @@ end
 -- Placement and preview
 --------------------------------------------------------------------------------
 
-function Display:ToggleLock(lock)
+function Display:ToggleLock(lock, inCombat)
     -- Unlocking mid-fight is refused. This one puts *every* alert that applies to the
     -- spec on screen at once so they can all be placed together - which during a real
     -- pull is a screen full of procs that are not actually happening. Every entry
@@ -568,7 +599,7 @@ function Display:ToggleLock(lock)
     -- Placing wins over the hide: frames you are dragging stay visible in the air.
     self:UpdateHidden()
 
-    if NBA.OnLockChanged then NBA.OnLockChanged(lock) end
+    if NBA.OnLockChanged then NBA.OnLockChanged(lock, inCombat) end
 end
 
 function Display:IsUnlocked() return unlocked end
@@ -649,6 +680,6 @@ function Display:Init()
     f:SetScript("OnEvent", function()
         -- Unlocked means fake alerts are on the screen, and fake alerts during a
         -- real pull cannot be told apart from the real thing.
-        if unlocked then Display:ToggleLock(true) end
+        if unlocked then Display:ToggleLock(true, true) end
     end)
 end

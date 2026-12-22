@@ -83,7 +83,7 @@ Watch.state = state
 local function StateFor(id)
     local s = state[id]
     if not s then
-        s = { present = nil, lastFire = 0, instanceID = nil, path = nil }
+        s = { present = nil, lastFire = 0, path = nil }
         state[id] = s
     end
     return s
@@ -699,16 +699,24 @@ local function ScanMap(unit)
         local ok, auras = pcall(UA.GetUnitAuras, unit, filter, 60)
         if ok and NBA.Walkable(auras) then
             map = map or NewIndex()
+            local first = {}
             for _, aura in ipairs(auras) do
                 local spellID = Plain(aura.spellId)
-                if spellID and aura.auraInstanceID ~= nil then
+                local mine    = PlainBool(aura.isFromPlayerOrPlayerPet)
+                local prior   = spellID and first[spellID]
+                if prior then
+                    -- Two players' copies of one spell. Yours is the one that matters,
+                    -- wherever it comes in the list.
+                    if mine and not prior.mine and aura.auraInstanceID ~= nil then
+                        prior.id, prior.mine = aura.auraInstanceID, true
+                    end
+                elseif spellID and aura.auraInstanceID ~= nil then
                     -- Each aura is its own owner here, so two auras that merely share a
                     -- name mark it ambiguous exactly as they should - a unit really can
                     -- be carrying two different buffs called the same thing.
-                    IndexEntry(map, { spellID = spellID }, {
-                        id   = aura.auraInstanceID,
-                        mine = PlainBool(aura.isFromPlayerOrPlayerPet),
-                    }, spellID)
+                    local value = { id = aura.auraInstanceID, mine = mine }
+                    first[spellID] = value
+                    IndexEntry(map, { spellID = spellID }, value, spellID)
                 end
             end
         end
@@ -789,12 +797,12 @@ local function ResolveAura(a)
     if HAS.bySpellID and readable ~= false then
         local ok, aura = pcall(UA.GetUnitAuraBySpellID, unit, spellID)
         if ok and aura and aura.auraInstanceID ~= nil then
-            if a.mineOnly and PlainBool(aura.isFromPlayerOrPlayerPet) == false then
-                return false, nil, "direct (not yours)"
+            -- This call hands back ONE copy. Somebody else's says nothing about whether
+            -- yours is there as well, so it is left for the bridge to answer.
+            if not (a.mineOnly and PlainBool(aura.isFromPlayerOrPlayerPet) == false) then
+                return true, aura.auraInstanceID, "direct"
             end
-            return true, aura.auraInstanceID, "direct"
-        end
-        if ok and readable == true then
+        elseif ok and readable == true then
             directSaysAbsent = true
         end
     end
@@ -1014,6 +1022,17 @@ local function DebugState(a, s, present, path, instanceID)
                       or (instanceID and " |cff666666#secret|r" or ""), since))
 end
 
+-- How long "cannot tell" may last before a held alert comes down. Long enough that a
+-- frame or two of silence does not make it blink.
+local UNKNOWN_GRACE = 0.5
+
+-- The unit is somebody else now, so what was known about its auras is about nobody.
+local function ForgetUnit(unit)
+    for _, s in pairs(state) do
+        if s.unit == unit then s.present, s.plainInstance = nil, nil end
+    end
+end
+
 local function Fire(a, id, s, kind, instanceID)
     local now = GetTime()
     if (now - (s.lastFire or 0)) < (a.rearm or 0) then return end
@@ -1031,7 +1050,24 @@ function Watch:Pass()
         local a = db.alerts[id]
         if a and a.enabled and a.spellID and NBA.AlertAppliesHere(a) then
             local s = StateFor(id)
+            -- Pointed at another spell or unit: a fresh start, not a change of state.
+            if s.spellID ~= a.spellID or s.unit ~= (a.unit or "player") then
+                s.spellID, s.unit = a.spellID, a.unit or "player"
+                s.present, s.plainInstance = nil, nil
+            end
             local present, instanceID, path = self:Resolve(a)
+
+            -- A frame held for a rule the alert no longer has, or for an answer the
+            -- client has stopped giving, has nobody left to take it down but this.
+            local holds = a.trigger == "missing" or (a.trigger == "gain" and a.mode == "hold")
+            if present ~= nil then
+                s.unknownSince = nil
+            else
+                s.unknownSince = s.unknownSince or GetTime()
+            end
+            if not holds or (s.unknownSince and GetTime() - s.unknownSince > UNKNOWN_GRACE) then
+                NBA.Display:StopHeld(id)
+            end
 
             s.path = path
             if NBA.debug then DebugState(a, s, present, path, instanceID) end
@@ -1042,12 +1078,10 @@ function Watch:Pass()
             if present ~= nil then
                 local was         = s.present
                 local wasInstance = s.plainInstance
-                s.present    = present
-                s.instanceID = instanceID
-                -- The comparable copy is stored SEPARATELY from the real one. The
-                -- real id still goes to Fire(), which only ever hands it onward; the
-                -- plain copy is the only thing this function is allowed to reason
-                -- about, and it is nil whenever the id was secret.
+                s.present = present
+                -- Only a comparable copy is kept. The real id goes to Fire(), which only
+                -- ever hands it onward; the plain copy is the only thing this function
+                -- is allowed to reason about, and it is nil whenever the id was secret.
                 local plainInstance = Plain(instanceID)
                 s.plainInstance = plainInstance
 
@@ -1089,8 +1123,6 @@ function Watch:Pass()
                 if present and (was ~= true or reapplied or changed) then
                     if a.trigger == "gain" then
                         Fire(a, id, s, "gain", instanceID)
-                    elseif a.trigger == "missing" then
-                        NBA.Display:Stop(id)
                     end
                 elseif not present and was == true then
                     if a.trigger == "loss" then
@@ -1101,16 +1133,23 @@ function Watch:Pass()
                 -- Holding states are levels rather than edges, so they are asserted
                 -- every pass instead of being fired once. That also covers the case
                 -- where the frame was hidden by something else.
-                if a.trigger == "missing" and not present then
-                    NBA.Display:Hold(id, a, nil)
+                if a.trigger == "missing" then
+                    if present then
+                        NBA.Display:StopHeld(id)
+                    else
+                        NBA.Display:Hold(id, a, nil)
+                    end
                 elseif a.trigger == "gain" and a.mode == "hold" then
                     if present then
                         NBA.Display:Hold(id, a, instanceID)
                     else
-                        NBA.Display:Stop(id)
+                        NBA.Display:StopHeld(id)
                     end
                 end
             end
+        else
+            -- Switched off, emptied or pinned to another spec while it was up.
+            NBA.Display:StopHeld(id)
         end
     end
 
@@ -1432,11 +1471,12 @@ function Watch:Init()
     -- this pass runs, the proc reads as absent and the next scheduled look is a tenth
     -- of a second away. One event, one pass, one visibly late alert.
     --
-    -- So an event opens a short window of per-frame passes instead of asking for a
-    -- single one. Whichever frame the viewer updates on, the alert goes up on that
-    -- frame. A quarter of a second of per-frame work over a handful of alerts costs
-    -- nothing and is the difference between "instant" and "sometimes lags".
+    -- So an event opens a short window of quick passes instead of asking for a single
+    -- one, and the alert goes up within a frame or two of the viewer updating. Thirty a
+    -- second rather than every frame: in a raid the next event always arrives before
+    -- the window shuts, so this is the rate for the whole fight.
     local SETTLE = 0.25
+    local QUICK  = 1 / 30
     local settleUntil = 0
 
     local function OnAura(_, _, _, updateInfo)
@@ -1463,6 +1503,7 @@ function Watch:Init()
     local misc = CreateFrame("Frame")
     misc:RegisterEvent("PLAYER_TARGET_CHANGED")
     misc:RegisterEvent("PLAYER_FOCUS_CHANGED")
+    misc:RegisterUnitEvent("UNIT_PET", "player")
     -- Yours only: plainly registered, this fires for every party member, arena
     -- opponent and nameplate too.
     misc:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
@@ -1472,7 +1513,13 @@ function Watch:Init()
     misc:RegisterEvent("PLAYER_REGEN_ENABLED")
     misc:RegisterEvent("PLAYER_ENTERING_WORLD")
     misc:SetScript("OnEvent", function(_, event)
-        if event == "TRAIT_CONFIG_UPDATED" then
+        if event == "PLAYER_TARGET_CHANGED" then
+            ForgetUnit("target")
+        elseif event == "PLAYER_FOCUS_CHANGED" then
+            ForgetUnit("focus")
+        elseif event == "UNIT_PET" then
+            ForgetUnit("pet")
+        elseif event == "TRAIT_CONFIG_UPDATED" then
             Watch.InvalidateTracked()
         elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
             Watch.InvalidateTracked()
@@ -1481,10 +1528,9 @@ function Watch:Init()
             NBA.Display:StopAll()
             wipe(state)
         elseif event == "PLAYER_REGEN_ENABLED" then
-            -- Combat just ended, so the enumeration is available again. Refreshing
-            -- the catalog here is free and keeps the picker useful.
-            local list = NBA.ScanAuras("player")
-            if list then NBA.RememberSpells(list) end
+            -- Combat just ended, so the enumeration is available again. The scan adds
+            -- what it finds to the picker's catalog itself.
+            NBA.ScanAuras("player")
         elseif event == "PLAYER_ENTERING_WORLD" then
             NBA.ApplyCooldownManagerFade()
         end
@@ -1495,7 +1541,7 @@ function Watch:Init()
     local ticker = CreateFrame("Frame")
     ticker:SetScript("OnUpdate", function(_, dt)
         elapsed = elapsed + dt
-        if GetTime() >= settleUntil and elapsed < INTERVAL then return end
+        if elapsed < (GetTime() < settleUntil and QUICK or INTERVAL) then return end
         elapsed = 0
         Watch:Pass()
     end)
@@ -1539,13 +1585,25 @@ end
 -- addons acquire taint; setting alpha on one is not protected and does not.
 --------------------------------------------------------------------------------
 
+local alphaBefore = {}   -- [viewer name] = the opacity it had before we faded it
+
 function NBA.ApplyCooldownManagerFade()
     local db = NBA.db
     if not db then return end
     for _, name in ipairs(BUFF_VIEWERS) do
         local viewer = _G[name]
         if viewer and viewer.SetAlpha then
-            pcall(viewer.SetAlpha, viewer, db.fadeCooldownManager and 0 or 1)
+            if db.fadeCooldownManager then
+                if not alphaBefore[name] then
+                    local was = viewer.GetAlpha and Plain(viewer:GetAlpha())
+                    alphaBefore[name] = (was and was > 0) and was or 1
+                end
+                pcall(viewer.SetAlpha, viewer, 0)
+            elseif alphaBefore[name] then
+                -- Only ever undoes our own fade, back to what Edit Mode had it at.
+                pcall(viewer.SetAlpha, viewer, alphaBefore[name])
+                alphaBefore[name] = nil
+            end
         end
     end
 end

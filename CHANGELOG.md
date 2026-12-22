@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.0
+
+- **Alerts that stay up come down when they should.** Changing target, focus or pet,
+  or editing or switching off an alert, could leave one stuck on screen.
+- **An alert stays where you put it when you change its size.** Positions are kept in
+  screen units now; yours are converted the first time you log in.
+- Test always plays all the way through.
+- With the same debuff from several people, yours is the one that's timed.
+- "Missing" alerts speak too, when speech is on.
+- "Apply this look" copies the look and nothing else.
+- Text you type is saved when you click away, and Escape puts the old text back.
+- Copying another character's alerts or loading a profile shows straight away.
+- Fading Blizzard's Cooldown Manager puts back the opacity you had set.
+- The settings window no longer reopens by itself when a fight starts, and opening it in
+  combat no longer eats your key presses.
+- Lighter in big fights.
+
 ## 1.5.0
 
 - **Alerts get out of the way while flying, in a vehicle and in a pet battle.**

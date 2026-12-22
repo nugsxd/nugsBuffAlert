@@ -215,6 +215,7 @@ function NBA.NewAlertTable(name)
         anchor  = "CENTER",
         x       = 0,
         y       = 180,
+        screenPos = true,     -- x and y are screen units, whatever the scale
         strata  = "HIGH",
 
         -- Sound
@@ -275,12 +276,15 @@ function NBA.MoveAlert(id, delta)
     end
 end
 
--- Copies the look and the behaviour but not the identity: what an alert watches,
--- what it says and where it sits are the things that make it that alert.
+-- Copies the look but not the identity: what an alert watches, when it fires, what it
+-- says and where it sits are the things that make it that alert.
 function NBA.CopyAlertLook(from, to)
     local skip = {
         name = true, spellID = true, text = true,
         x = true, y = true, anchor = true, specID = true, unit = true,
+        -- What sets it off and what it says are not looks either.
+        enabled = true, trigger = true, mode = true, refire = true,
+        minStacks = true, mineOnly = true, speak = true, speakText = true,
     }
     for k, v in pairs(from) do
         if not skip[k] then
@@ -427,9 +431,16 @@ function NBA.SoundList()
     return MediaList({}, "sound")
 end
 
+-- Asked for by name rather than looked up in the list above, which fetches every font
+-- you have installed. This runs for each piece of text on every step of a slider drag.
 function NBA.FontPath(name)
-    for _, entry in ipairs(NBA.FontList()) do
+    for _, entry in ipairs(STOCK_FONTS) do
         if entry.name == name then return entry.path end
+    end
+    local LSM = _G.LibStub and _G.LibStub("LibSharedMedia-3.0", true)
+    if LSM and name then
+        local ok, path = pcall(LSM.Fetch, LSM, "font", name, true)
+        if ok and type(path) == "string" then return path end
     end
     return STOCK_FONTS[1].path
 end
@@ -747,6 +758,17 @@ end
 -- Alerts get the same treatment individually, so an alert saved by an older
 -- version picks up any field added since without a migration step.
 local function ApplyAlertDefaults(a)
+    -- Before 1.6 the offsets were applied in the alert's own scale, so an alert at
+    -- scale 2 sat twice as far out as the numbers said. They now mean what they say;
+    -- this turns the old ones into where the alert really was.
+    if not a.screenPos then
+        local s = type(a.scale) == "number" and a.scale or 1
+        for _, key in ipairs({ "x", "y" }) do
+            if type(a[key]) == "number" then a[key] = math.floor(a[key] * s + 0.5) end
+        end
+        a.screenPos = true
+    end
+
     local defaults = NBA.NewAlertTable()
     ApplyDefaults(a, defaults)
 
@@ -807,8 +829,15 @@ local function InitDB()
         defaults = NBA.defaults,
         onApply  = function()
             NormaliseAlerts()
-            if NBA.Display and NBA.Display.Rebuild then NBA.Display:Rebuild() end
-            if NBA.Watch and NBA.Watch.Rebuild then NBA.Watch:Rebuild() end
+            -- The ids are handed out from 1 on every character, so whatever is up or
+            -- remembered under one belongs to a different alert now.
+            if NBA.Display then
+                NBA.Display:StopAll()
+                NBA.Display:UpdateHidden()
+            end
+            if NBA.Watch then wipe(NBA.Watch.state) end
+            if NBA.ApplyCooldownManagerFade then NBA.ApplyCooldownManagerFade() end
+            if NBA.SetMinimapShown then NBA.SetMinimapShown(not NBA.db.minimapHidden) end
             if NBA.RefreshOptions then NBA.RefreshOptions() end
         end,
     })
