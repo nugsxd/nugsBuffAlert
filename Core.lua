@@ -313,6 +313,9 @@ end
 --------------------------------------------------------------------------------
 
 function NBA.CurrentSpecID()
+    -- Forever: the talent tree with the most points (see nugsSpec.lua).
+    if NBA.IS_FOREVER then return (NBA.ForeverSpec()) or 0 end
+
     local index
     if C_SpecializationInfo and C_SpecializationInfo.GetSpecialization then
         local ok, v = pcall(C_SpecializationInfo.GetSpecialization)
@@ -342,6 +345,15 @@ end
 function NBA.SpecInfo(specID)
     if not specID or specID == 0 then return "Any spec", nil, nil end
 
+    if NBA.IS_FOREVER then
+        local classFile, classWide = NBA.ForeverSpecClass(specID)
+        if not classFile then return ("spec " .. specID), nil, nil end
+        if classWide then return "Any spec of this class", nil, classFile end
+        for _, spec in ipairs(NBA.ForeverSpecs(classFile)) do
+            if spec.id == specID then return spec.name, nil, classFile end
+        end
+    end
+
     local getter = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfoByID)
                    or _G.GetSpecializationInfoByID
     if not getter then return ("spec " .. specID), nil, nil end
@@ -364,14 +376,23 @@ function NBA.PlayerClass()
     return Plain(classFile)
 end
 
+local function SpecMatches(specID)
+    if not specID or specID == 0 then return true end
+    if NBA.IS_FOREVER then
+        -- Pinned before trees counted as specs: the id was the whole class's.
+        local classFile, classWide = NBA.ForeverSpecClass(specID)
+        if classWide then return classFile == NBA.PlayerClass() end
+    end
+    return specID == NBA.CurrentSpecID()
+end
+
 -- Three states, because "not right now" and "not on this character" are different
 -- things and only one of them is worth acting on.
 --   "active"    applies to the spec you are in
 --   "inactive"  yours, but a spec you are not currently in
 --   "other"     belongs to another class entirely
 function NBA.SpecStanding(specID)
-    if not specID or specID == 0 then return "active" end
-    if specID == NBA.CurrentSpecID() then return "active" end
+    if SpecMatches(specID) then return "active" end
     local _, _, classFile = NBA.SpecInfo(specID)
     local mine = NBA.PlayerClass()
     if classFile and mine and classFile ~= mine then return "other" end
@@ -379,8 +400,7 @@ function NBA.SpecStanding(specID)
 end
 
 function NBA.AlertAppliesHere(a)
-    if not a.specID or a.specID == 0 then return true end
-    return a.specID == NBA.CurrentSpecID()
+    return SpecMatches(a.specID)
 end
 
 --------------------------------------------------------------------------------

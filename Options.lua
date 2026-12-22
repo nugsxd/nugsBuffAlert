@@ -1765,8 +1765,9 @@ local function BuildAlertPanel(parent)
     left:Add(Choice(parent, "Spec",
         function()
             local here = NBA.CurrentSpecID()
-            local list = { { key = 0, label = "Any spec" },
-                           { key = here, label = NBA.SpecName(here) } }
+            local list = { { key = 0, label = "Any spec" } }
+            -- No spec yet: a character too low for one, or no talent points spent.
+            if here ~= 0 then list[2] = { key = here, label = NBA.SpecName(here) } end
             -- An alert pinned to a spec you are not currently in still has to show its
             -- own pin, or the button would read as the raw spec id and cycling would
             -- silently move the alert to whichever spec you happened to be sitting in.

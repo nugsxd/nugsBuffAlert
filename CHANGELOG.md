@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1
+
+- **WoW Forever: alerts can be pinned to a spec.** Your spec there is the talent tree with
+  the most points in it, and it follows you when you respec or swap dual spec. Before,
+  every spec of a class counted as the same one.
+- Alerts you already pinned on Forever keep working for the whole class.
+
 ## 1.6.0
 
 - **Alerts that stay up come down when they should.** Changing target, focus or pet,

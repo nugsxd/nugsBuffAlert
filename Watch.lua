@@ -1512,6 +1512,15 @@ function Watch:Init()
     misc:RegisterEvent("TRAIT_CONFIG_UPDATED")
     misc:RegisterEvent("PLAYER_REGEN_ENABLED")
     misc:RegisterEvent("PLAYER_ENTERING_WORLD")
+    local function SpecChanged()
+        Watch.InvalidateTracked()
+        -- An alert pinned to the old spec has to come off the screen at once
+        -- rather than at the end of its fade.
+        NBA.Display:StopAll()
+        wipe(state)
+    end
+    NBA.WatchForeverSpec(SpecChanged)
+
     misc:SetScript("OnEvent", function(_, event)
         if event == "PLAYER_TARGET_CHANGED" then
             ForgetUnit("target")
@@ -1522,11 +1531,7 @@ function Watch:Init()
         elseif event == "TRAIT_CONFIG_UPDATED" then
             Watch.InvalidateTracked()
         elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
-            Watch.InvalidateTracked()
-            -- An alert pinned to the old spec has to come off the screen at once
-            -- rather than at the end of its fade.
-            NBA.Display:StopAll()
-            wipe(state)
+            SpecChanged()
         elseif event == "PLAYER_REGEN_ENABLED" then
             -- Combat just ended, so the enumeration is available again. The scan adds
             -- what it finds to the picker's catalog itself.
