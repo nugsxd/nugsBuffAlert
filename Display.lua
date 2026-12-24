@@ -99,8 +99,9 @@ end
 
 -- A SetPoint offset is measured in the frame's own scale, so it is divided out here:
 -- the saved x and y are screen units, and neither the alert's scale nor the pop may
--- move it off them.
+-- move it off them. The preview stays in the middle of its panel.
 local function PlaceFrame(f, a)
+    if f.preview then return end
     local s = f.nugsScale or 1
     f:ClearAllPoints()
     f:SetPoint("CENTER", UIParent, a.anchor or "CENTER", (a.x or 0) / s, (a.y or 0) / s)
@@ -132,15 +133,9 @@ end
 -- Building a frame
 --------------------------------------------------------------------------------
 
-local function BuildFrame(id)
-    -- Parented to the holder, not UIParent, so the hide above reaches it. The holder
-    -- covers UIParent at scale 1, so positions and scales mean what they always did.
-    local f = CreateFrame("Frame", "nugsBuffAlertFrame" .. id, holder)
+-- What an alert is drawn with, on the screen and in the settings window's preview.
+local function BuildPieces(f)
     f:SetSize(64, 64)
-    -- So an alert cannot be dragged half off the edge and then be unreachable.
-    f:SetClampedToScreen(true)
-    f:Hide()
-
     f.icon = f:CreateTexture(nil, "ARTWORK")
 
     -- Drawn behind and slightly larger than the icon, so the "border" is the part
@@ -164,6 +159,16 @@ local function BuildFrame(id)
 
     f.text   = f:CreateFontString(nil, "OVERLAY")
     f.stacks = f:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+end
+
+local function BuildFrame(id)
+    -- Parented to the holder, not UIParent, so the hide above reaches it. The holder
+    -- covers UIParent at scale 1, so positions and scales mean what they always did.
+    local f = CreateFrame("Frame", "nugsBuffAlertFrame" .. id, holder)
+    -- So an alert cannot be dragged half off the edge and then be unreachable.
+    f:SetClampedToScreen(true)
+    f:Hide()
+    BuildPieces(f)
 
     -- Placement furniture. Shown only while unlocked, so a locked alert has no
     -- mouse footprint at all and cannot eat a click meant for the world.
@@ -242,12 +247,10 @@ local function AlertIcon(a)
 end
 NBA.AlertIcon = AlertIcon
 
-local function Layout(f, a)
+-- The picture itself: what is in the frame, not where the frame is.
+local function Draw(f, a)
     local showIcon = (a.show == "icon" or a.show == "both")
     local showText = (a.show == "text" or a.show == "both")
-
-    f:SetFrameStrata(a.strata or "HIGH")
-    ScaleFrame(f, a, a.scale or 1)
 
     -- Icon
     local size = a.iconSize or 48
@@ -327,9 +330,13 @@ local function Layout(f, a)
     f.stacks:ClearAllPoints()
     f.stacks:SetPoint("BOTTOMRIGHT", showIcon and f.icon or f, "BOTTOMRIGHT", 2, -2)
     f.stacks:SetShown(false)
+end
 
+local function Layout(f, a)
+    f:SetFrameStrata(a.strata or "HIGH")
+    ScaleFrame(f, a, a.scale or 1)
+    Draw(f, a)
     f.dragLabel:SetText(a.name or "alert")
-
     PlaceFrame(f, a)
 end
 
@@ -409,6 +416,14 @@ end
 
 local POP = 0.4
 
+-- The preview with nothing playing: the alert as it looks while it is up.
+local function RestPreview(f, a)
+    f.phase = nil
+    f:SetScript("OnUpdate", nil)
+    f:SetAlpha(a.alpha or 1)
+    ScaleFrame(f, a, (a.scale or 1) * f.fit)
+end
+
 local function Advance(f, dt)
     local a = NBA.db and NBA.db.alerts[f.alertID]
     if not a then f:Hide() return end
@@ -441,6 +456,7 @@ local function Advance(f, dt)
         local p = math.min(f.t / d, 1)
         alpha = 1 - p
         if p >= 1 then
+            if f.preview then RestPreview(f, a) return end
             f:Hide()
             f:SetScript("OnUpdate", nil)
             f.testing = nil
@@ -449,7 +465,7 @@ local function Advance(f, dt)
     end
 
     f:SetAlpha(alpha * (a.alpha or 1))
-    ScaleFrame(f, a, (a.scale or 1) * pop)
+    ScaleFrame(f, a, (a.scale or 1) * pop * (f.fit or 1))
 end
 
 local function Run(f)
@@ -649,6 +665,51 @@ function Display:Refresh()
                 f:SetScale(a.scale or 1)
             end
         end
+    end
+end
+
+--------------------------------------------------------------------------------
+-- The settings window's preview: one alert in the middle of a panel, drawn and animated
+-- by everything above, so it cannot say anything the real one does not do.
+--------------------------------------------------------------------------------
+function Display:CreatePreview(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f.preview, f.fit = true, 1
+    f:SetPoint("CENTER")
+    BuildPieces(f)
+    return f
+end
+
+-- Shows alert `id` at its real size, or as big as fits in `w` by `h`; f.fit says which.
+-- With `play` it also runs its fades once. The sweep and the count come off a buff, and
+-- there is none here, so those two are samples.
+function Display:DrawPreview(f, id, w, h, play)
+    local a = NBA.db.alerts[id]
+    f:SetShown(a ~= nil)
+    if not a then return end
+    if f.alertID ~= id then f.phase = nil end
+    f.alertID = id
+    Draw(f, a)
+
+    local scale = a.scale or 1
+    f.fit = math.min(1, w / (f:GetWidth() * scale), h / (f:GetHeight() * scale))
+
+    if a.swipe and f.icon:IsShown() and a.trigger == "gain" and a.mode == "hold" then
+        f.cd:SetCooldown(GetTime() - 4, 12)
+        f.cd:Pause()
+        f.cd:Show()
+    end
+    if a.showStacks then
+        f.stacks:SetText("3")
+        f.stacks:Show()
+    end
+
+    if play then
+        f.phase, f.t = "in", 0
+        f:SetAlpha(0)
+        Run(f)
+    elseif not f.phase then
+        RestPreview(f, a)
     end
 end
 

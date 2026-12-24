@@ -4,37 +4,26 @@
 -- Unauthorized copying, distribution, or modification is prohibited. See LICENSE.
 --------------------------------------------------------------------------------
 -- nugsBuffAlert  -  Options.lua
--- The settings window.
---
--- A list of alerts on the left and the selected alert's settings on the right,
--- rather than the tab-per-thing the smaller nugs addons use. The number of alerts
--- is unbounded and the list has to be on screen anyway, so it may as well be the
--- navigation.
+-- The settings window: the alerts down the left, the chosen one's settings in the
+-- middle, and what it looks like on the right.
 --
 -- The one thing this window has to do that a settings window normally does not is
 -- tell you whether an alert will actually fire in a raid. A spell the client will
 -- not answer about fails silently and looks exactly like a spell that never procs,
--- so every alert carries a readability mark and a sentence saying what will happen
--- on a pull. That mark is the reason the spell picker exists in this shape: you
--- choose from what is genuinely on you rather than typing an id off a website and
+-- so every alert carries a readability mark, and the side panel says in a sentence
+-- what will happen on a pull. That is also why the spell picker exists in this shape:
+-- you choose from what is genuinely on you rather than typing an id off a website and
 -- finding out during the fight.
 --
--- Shared namespace: the second vararg is the same table across every Lua file in
--- this addon, so all state and functions hang off of it.
+-- This file says WHAT the settings are. How a row, a switch or a slider looks and works
+-- is nugsUI.lua's business, shared with the rest of the nugs addons.
 --------------------------------------------------------------------------------
-
 local ADDON_NAME, NBA = ...
+local Kit = NBA.Kit
 
+-- The family's own colours, for the few things drawn here by hand.
 local C = {
-    bg     = { 0.07, 0.07, 0.07, 0.96 },
-    header = { 0.10, 0.10, 0.10, 1.00 },
-    panel  = { 0.10, 0.10, 0.10, 0.90 },
-    input  = { 0.14, 0.14, 0.14, 1.00 },
-    btn    = { 0.16, 0.16, 0.16, 1.00 },
-    btnHi  = { 0.24, 0.24, 0.24, 1.00 },
     accent = { 0.35, 0.72, 1.00, 1.00 },
-    rowA   = { 1, 1, 1, 0.025 },
-    rowB   = { 1, 1, 1, 0.055 },
     text   = { 0.82, 0.82, 0.82 },
     faint  = { 0.50, 0.50, 0.50 },
     gold   = { 1.00, 0.84, 0.42 },
@@ -42,1060 +31,216 @@ local C = {
     warn   = { 0.95, 0.70, 0.30 },
     bad    = { 0.90, 0.40, 0.40 },
 }
+local WARN = "|cffe0b040"
 
-local ADDON_ICON = "Interface\\AddOns\\nugsBuffAlert\\icon"
+local WIDTH, HEIGHT, RAIL_W, SIDE_W = 1024, 650, 254, 272
 
-local WIDTH, HEIGHT = 860, 640
-local LEFT_W    = 236
-local CONTENT_W = WIDTH - LEFT_W - 56
-local COL_GAP   = 20
-local COL_W     = math.floor((CONTENT_W - COL_GAP) / 2)
-local ROW_H     = 22
-
-local window, tabStrip, alertList, picker, emptyLabel
-local panels     = {}
-local currentKey = "alert"
+local window, moveBar
 local selectedID
-local sink
-local RelayoutAll, RebuildAlertList, RebuildAlertRow, RefreshPicker, ShowPicker
+local RefreshPicker, ShowPicker
 
--- The alert the settings columns are acting on. Every getter and setter closes over
--- this rather than a captured alert table, so selecting a different alert in the
--- list does not need the panels rebuilt.
+--------------------------------------------------------------------------------
+-- What is being edited
+--------------------------------------------------------------------------------
+local DEFAULTS = NBA.NewAlertTable()
+
+-- Stands in while there are no alerts at all. The rows that would write to it are
+-- hidden then, but they are still read.
+local blank = NBA.NewAlertTable()
+
+-- The selected alert. A selection that outlived a delete or a profile load points at
+-- nothing, and falls back to the first one.
 local function A()
-    return NBA.db and NBA.db.alerts[selectedID]
+    local db = NBA.db
+    if not db.alerts[selectedID or -1] then selectedID = db.order[1] end
+    return db.alerts[selectedID or -1] or blank
 end
 
-local function Apply()
-    if NBA.Display then NBA.Display:Refresh() end
+local function Has() return A() ~= blank end
+local function Gains() return A().trigger == "gain" end
+local function ShowsText() return A().show ~= "icon" end
+local function ShowsIcon() return A().show ~= "text" end
+local function ShowsBoth() return A().show == "both" end
+
+local function SpellName(spellID)
+    return (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellID)) or ("spell " .. spellID)
 end
 
---------------------------------------------------------------------------------
--- Widgets
---------------------------------------------------------------------------------
-
-local function Backdrop(frame, color, borderAlpha)
-    local bg = frame:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(unpack(color))
-    frame.bgTex = bg
-    if borderAlpha then
-        for _, p in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" } }) do
-            local t = frame:CreateTexture(nil, "BORDER")
-            t:SetPoint(p[1]); t:SetPoint(p[2]); t:SetHeight(1)
-            t:SetColorTexture(0, 0, 0, borderAlpha)
-        end
-        for _, p in ipairs({ { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
-            local t = frame:CreateTexture(nil, "BORDER")
-            t:SetPoint(p[1]); t:SetPoint(p[2]); t:SetWidth(1)
-            t:SetColorTexture(0, 0, 0, borderAlpha)
-        end
-    end
-    return bg
+-- "Alert 3" is a placeholder, not a decision, so the spell's name does better.
+local function IsPlaceholder(name)
+    return not name or name == "" or name:match("^Alert %d+$") ~= nil
 end
 
-local function Panel(parent, color)
-    local f = CreateFrame("Frame", nil, parent)
-    Backdrop(f, color or C.panel, 1)
-    return f
+local function AlertName(a)
+    if a.spellID and IsPlaceholder(a.name) then return SpellName(a.spellID) end
+    return a.name
 end
 
-local function Label(parent, text, template, color)
-    local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontNormalSmall")
-    fs:SetText(text)
-    fs:SetJustifyH("LEFT")
-    fs:SetTextColor(unpack(color or C.text))
-    return fs
-end
-
-local function SectionHeader(parent, text)
-    return Label(parent, text, "GameFontNormal", C.accent)
-end
-
--- One white triangle, pointed whichever way is asked for.
---
--- Our own art rather than Blizzard's: UI-SortArrow is a whole arrow with a tail, which
--- is not what a marker on a small button should look like, and stock texture paths are
--- the thing that gets renamed between expansions.
---
--- Rotated by texture coordinates rather than shipping four files. The eight-argument
--- form of SetTexCoord rotates the quad; the four-argument form can only flip it, which
--- is why left and right cannot be done by mirroring an up arrow.
---
--- The two horizontal entries look backwards and are not: rotating the COORDINATES
--- clockwise rotates the drawn IMAGE counter-clockwise. Trace the apex rather than
--- reasoning about the rotation - the reasoning is what got them swapped the first time.
-local ARROW_TEX = "Interface\\AddOns\\nugsBuffAlert\\arrow"
-local ARROW_COORDS = {
-    up    = { 0, 0, 0, 1, 1, 0, 1, 1 },
-    down  = { 1, 1, 1, 0, 0, 1, 0, 0 },
-    left  = { 1, 0, 0, 0, 1, 1, 0, 1 },
-    right = { 0, 1, 1, 1, 0, 0, 1, 0 },
-}
-
-local function Arrow(owner, facing, point, x)
-    local a = owner:CreateTexture(nil, "OVERLAY")
-    a:SetTexture(ARROW_TEX)
-    a:SetTexCoord(unpack(ARROW_COORDS[facing]))
-    a:SetVertexColor(1, 1, 1)
-    a:SetSize(8, 8)
-    a:SetPoint(point, x, 0)
-    a:SetAlpha(0.8)
-    return a
-end
-
-local function Button(parent, text, w, h, onClick)
-    local b = CreateFrame("Button", nil, parent)
-    b:SetSize(w, h)
-    Backdrop(b, C.btn, 1)
-    b.text = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    b.text:SetPoint("CENTER")
-    b.text:SetText(text)
-    b.text:SetTextColor(unpack(C.text))
-    b:SetScript("OnEnter", function(self) self.bgTex:SetColorTexture(unpack(C.btnHi)) end)
-    b:SetScript("OnLeave", function(self) self.bgTex:SetColorTexture(unpack(C.btn)) end)
-    b:SetScript("OnClick", onClick)
-    b.SetLabel = function(self, t) self.text:SetText(t) end
-    b.SetGrey = function(self, grey)
-        self.text:SetTextColor(unpack(grey and C.faint or C.text))
-        if grey then self:Disable() else self:Enable() end
-    end
-
-    -- Marks this button as one that CYCLES: an arrow each side, because the next value
-    -- is one click away and there is no list to open.
-    --
-    -- The pair is the point. A dropdown and a cycler are the same rectangle with the
-    -- same text in it, and the only way to know which you were looking at was to click
-    -- it. One chevron down means "a list appears"; arrows both sides mean "this steps".
-    --
-    -- Only ever put on a control that really behaves that way - one wearing the wrong
-    -- marker is worse than one wearing none, because the marker becomes the thing
-    -- misleading you.
-    b.MarkAsCycle = function(self)
-        if self.leftArrow then return self end
-        self.leftArrow  = Arrow(self, "left",  "LEFT",   5)
-        self.rightArrow = Arrow(self, "right", "RIGHT", -5)
-        if self.text then
-            self.text:ClearAllPoints()
-            self.text:SetPoint("LEFT", 16, 0)
-            self.text:SetPoint("RIGHT", -16, 0)
-        end
-        return self
-    end
-
-    b.MarkAsDropdown = function(self)
-        if self.arrow then return self end
-        self.arrow = Arrow(self, "down", "RIGHT", -6)
-        if self.text then
-            self.text:ClearAllPoints()
-            self.text:SetPoint("LEFT", 6, 0)
-            self.text:SetPoint("RIGHT", -18, 0)
-            self.text:SetJustifyH("LEFT")
-        end
-        return self
-    end
-    return b
-end
-
--- Deliberately built to match the rest of the suite so they read as one thing: a
--- 30px bar with a storm-blue underline, the addon icon on the left, a gold title
--- with a blue tail, and a small flat close button.
-local function HeaderBar(f, titleText, tailText)
-    local header = CreateFrame("Frame", nil, f)
-    Backdrop(header, C.header, 1)
-    header:SetPoint("TOPLEFT", 1, -1)
-    header:SetPoint("TOPRIGHT", -1, -1)
-    header:SetHeight(30)
-    header:EnableMouse(true)
-    header:RegisterForDrag("LeftButton")
-
-    -- Dragging, and the guarantee that a move ends: from the shared nugsMove.lua,
-    -- which asserts that a frame nobody is holding is not moving rather than closing
-    -- one more route by which a move could be left running. Read the note at the top
-    -- of that file before changing anything here.
-    NBA.InstallMove(f, { label = "the settings window", handle = header, body = true })
-
-    local accent = header:CreateTexture(nil, "OVERLAY")
-    accent:SetPoint("BOTTOMLEFT", 0, 0)
-    accent:SetPoint("BOTTOMRIGHT", 0, 0)
-    accent:SetHeight(3)
-    accent:SetColorTexture(unpack(C.accent))
-
-    local icon = header:CreateTexture(nil, "OVERLAY")
-    icon:SetSize(18, 18)
-    icon:SetPoint("LEFT", 10, 0)
-    icon:SetTexture(ADDON_ICON)
-
-    local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("LEFT", icon, "RIGHT", 8, 0)
-    title:SetText(titleText .. (tailText and (" |cff8cd2ff" .. tailText .. "|r") or ""))
-    title:SetTextColor(unpack(C.gold))
-
-    local close = Button(header, "x", 22, 18, function() f:Hide() end)
-    close:SetPoint("RIGHT", -6, 0)
-
-    -- Shown only when nugsSuite is absent. _G.nugsSuite is the suite's own handle, so
-    -- this also reads correctly when it is installed but switched off - a disabled
-    -- suite is no more use than a missing one.
-    --
-    -- A note, never a warning, and never a dependency: this addon works perfectly
-    -- well on its own and the suite is only worth having once you run more than one.
-    if not _G.nugsSuite then
-        local suite = header:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        suite:SetPoint("RIGHT", close, "LEFT", -10, 0)
-        suite:SetText("Part of the |cff8cd2ffnugs suite|r")
-        suite:SetTextColor(unpack(C.faint))
-    end
-
-    return header
-end
-
-local function Check(parent, text, getter, setter, tooltip)
-    local b = CreateFrame("Button", nil, parent)
-    b:SetHeight(ROW_H)
-
-    local box = CreateFrame("Frame", nil, b)
-    box:SetSize(14, 14)
-    box:SetPoint("LEFT", 0, 0)
-    Backdrop(box, C.input, 1)
-
-    local fill = box:CreateTexture(nil, "ARTWORK")
-    fill:SetPoint("TOPLEFT", 3, -3)
-    fill:SetPoint("BOTTOMRIGHT", -3, 3)
-    fill:SetColorTexture(unpack(C.accent))
-
-    local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    fs:SetPoint("LEFT", box, "RIGHT", 6, 0)
-    fs:SetPoint("RIGHT", b, "RIGHT", -4, 0)
-    fs:SetJustifyH("LEFT")
-    fs:SetText(text)
-    fs:SetTextColor(unpack(C.text))
-
-    b:SetScript("OnClick", function()
-        setter(not getter())
-        Apply()
-        NBA.RefreshOptions()
-    end)
-    b:SetScript("OnEnter", function(self)
-        fs:SetTextColor(1, 1, 1)
-        if tooltip then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:AddLine(text)
-            GameTooltip:AddLine(tooltip, 0.8, 0.8, 0.8, true)
-            GameTooltip:Show()
-        end
-    end)
-    b:SetScript("OnLeave", function()
-        fs:SetTextColor(unpack(C.text))
-        GameTooltip:Hide()
-    end)
-
-    b.Refresh = function() fill:SetShown(getter() and true or false) end
-    sink[#sink + 1] = b
-    return b
-end
-
-local sliderIndex = 0
-local function Slider(parent, title, minV, maxV, step, getter, setter, fmt)
-    sliderIndex = sliderIndex + 1
-    local name = "nugsBuffAlertSlider" .. sliderIndex
-
-    local holder = CreateFrame("Frame", nil, parent)
-    holder:SetHeight(40)
-
-    local titleFS = Label(holder, title, "GameFontNormalSmall")
-    titleFS:SetPoint("TOPLEFT", 0, 0)
-
-    local valueFS = Label(holder, "", "GameFontHighlightSmall", C.accent)
-    valueFS:SetPoint("TOPRIGHT", 0, 0)
-    valueFS:SetJustifyH("RIGHT")
-
-    local sl
-    local ok = pcall(function()
-        sl = CreateFrame("Slider", name, holder, "OptionsSliderTemplate")
-    end)
-    if not ok or not sl then
-        -- Template missing on this client: fall back to a bare slider we skin ourselves.
-        sl = CreateFrame("Slider", name, holder)
-        sl:SetOrientation("HORIZONTAL")
-        local track = sl:CreateTexture(nil, "BACKGROUND")
-        track:SetPoint("LEFT"); track:SetPoint("RIGHT")
-        track:SetHeight(4)
-        track:SetColorTexture(0.25, 0.25, 0.25, 1)
-        sl:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
-    end
-    sl:SetPoint("TOPLEFT", 2, -18)
-    sl:SetPoint("TOPRIGHT", -2, -18)
-    sl:SetHeight(16)
-    sl:SetMinMaxValues(minV, maxV)
-    sl:SetValueStep(step)
-    if sl.SetObeyStepOnDrag then sl:SetObeyStepOnDrag(true) end
-
-    -- The template ships Low/High/Text labels we do not want.
-    for _, suffix in ipairs({ "Low", "High", "Text" }) do
-        local fs = sl[suffix] or _G[name .. suffix]
-        if fs and fs.SetText then fs:SetText("") end
-    end
-
-    local applying = false
-    sl:SetScript("OnValueChanged", function(self, value)
-        if applying then return end
-        -- SetValueStep does not round for us on every path, and the leftover float
-        -- noise would end up in saved variables.
-        value = tonumber(string.format("%.4f", math.floor(value / step + 0.5) * step))
-        setter(value)
-        valueFS:SetText(string.format(fmt or "%.2f", value))
-        Apply()
-    end)
-
-    holder.Refresh = function()
-        applying = true
-        local v = getter()
-        sl:SetValue(v)
-        valueFS:SetText(string.format(fmt or "%.2f", v))
-        applying = false
-    end
-    sink[#sink + 1] = holder
-    return holder
-end
-
--- Cycling choice button. A dropdown would be the obvious widget, but Blizzard has
--- renamed that one twice in two expansions, and with three or four options a
--- click-to-cycle button is fewer motions anyway.
-local function Choice(parent, prefix, options, getter, setter)
-    local holder = CreateFrame("Frame", nil, parent)
-    holder:SetHeight(ROW_H)
-
-    -- Two shapes of option list arrive here: {key=, label=} for the addon's own
-    -- vocabularies, and {name=, path=} for a media list. The original form of these
-    -- was `type(o) == "table" and o.key or o`, which looks like it handles both and
-    -- does not: on a media entry `o.key` is nil, so the `and` collapses and the `or`
-    -- hands back **the whole table**. Clicking the font button then wrote that table
-    -- into the saved font setting, and every later refresh tried to concatenate it.
-    --
-    -- A key must always be a plain value, so the fallbacks are explicit and the table
-    -- itself is never a possible answer.
-    local function keyOf(o)
-        if type(o) ~= "table" then return o end
-        if o.key ~= nil then return o.key end
-        return o.name
-    end
-    local function labelOf(o)
-        if type(o) ~= "table" then return o end
-        return o.label or o.name or tostring(o.key)
-    end
-
-    local btn
-    btn = Button(holder, "", 100, ROW_H, function()
-        local list = type(options) == "function" and options() or options
-        local index = 1
-        for i, o in ipairs(list) do
-            if keyOf(o) == getter() then index = i break end
-        end
-        setter(keyOf(list[(index % #list) + 1]))
-        Apply()
-        NBA.RefreshOptions()
-    end)
-    btn:MarkAsCycle()
-    btn:SetPoint("LEFT", 0, 0)
-    btn:SetPoint("RIGHT", 0, 0)
-
-    holder.Refresh = function()
-        local list = type(options) == "function" and options() or options
-        local text = tostring(getter())
-        for _, o in ipairs(list) do
-            if keyOf(o) == getter() then text = labelOf(o) end
-        end
-        btn:SetLabel(prefix .. ": " .. text)
-    end
-    sink[#sink + 1] = holder
-    return holder
-end
-
--- Colour swatch. Opens the game's own picker, which knows how to be a colour picker
--- better than anything hand-rolled would.
-local function ShowColorPicker(r, g, b, a, hasAlpha, apply)
-    local function currentAlpha()
-        if ColorPickerFrame.GetColorAlpha then
-            local ok, v = pcall(ColorPickerFrame.GetColorAlpha, ColorPickerFrame)
-            if ok and type(v) == "number" then return v end
-        end
-        if _G.OpacitySliderFrame then return 1 - _G.OpacitySliderFrame:GetValue() end
-        return a or 1
-    end
-    local function onChange()
-        local nr, ng, nb = ColorPickerFrame:GetColorRGB()
-        apply(nr, ng, nb, hasAlpha and currentAlpha() or a)
-    end
-
-    local info = {
-        r = r, g = g, b = b,
-        hasOpacity  = hasAlpha,
-        opacity     = hasAlpha and (a or 1) or nil,
-        swatchFunc  = onChange,
-        opacityFunc = onChange,
-        cancelFunc  = function() apply(r, g, b, a) end,
-    }
-
-    if ColorPickerFrame.SetupColorPickerAndShow then
-        ColorPickerFrame:SetupColorPickerAndShow(info)
-    else
-        -- Pre-11.x shape, kept so the window is never dead on an older client.
-        ColorPickerFrame.func        = info.swatchFunc
-        ColorPickerFrame.opacityFunc = info.opacityFunc
-        ColorPickerFrame.cancelFunc  = info.cancelFunc
-        ColorPickerFrame.hasOpacity  = hasAlpha
-        ColorPickerFrame.opacity     = hasAlpha and (1 - (a or 1)) or nil
-        ColorPickerFrame:SetColorRGB(r, g, b)
-        ColorPickerFrame:Hide()
-        ColorPickerFrame:Show()
-    end
-end
-
-local function Swatch(parent, text, getter, hasAlpha)
-    local b = CreateFrame("Button", nil, parent)
-    b:SetHeight(ROW_H)
-
-    local well = CreateFrame("Frame", nil, b)
-    well:SetSize(30, 14)
-    well:SetPoint("LEFT", 0, 0)
-    Backdrop(well, { 0, 0, 0, 1 }, 1)
-
-    local fill = well:CreateTexture(nil, "ARTWORK")
-    fill:SetPoint("TOPLEFT", 1, -1)
-    fill:SetPoint("BOTTOMRIGHT", -1, 1)
-
-    local fs = Label(b, text, "GameFontHighlightSmall")
-    fs:SetPoint("LEFT", well, "RIGHT", 8, 0)
-
-    b:SetScript("OnClick", function()
-        local c = getter()
-        if not c then return end
-        ShowColorPicker(c[1], c[2], c[3], c[4], hasAlpha, function(r, g, bb, a)
-            -- Mutated in place: the colour array is handed out by reference to the
-            -- display, and replacing the table would leave it holding the old one.
-            c[1], c[2], c[3] = r, g, bb
-            if hasAlpha then c[4] = a end
-            fill:SetColorTexture(r, g, bb, hasAlpha and a or 1)
-            Apply()
-        end)
-    end)
-    b:SetScript("OnEnter", function() fs:SetTextColor(1, 1, 1) end)
-    b:SetScript("OnLeave", function() fs:SetTextColor(unpack(C.text)) end)
-
-    b.Refresh = function()
-        local c = getter()
-        if c then fill:SetColorTexture(c[1], c[2], c[3], hasAlpha and (c[4] or 1) or 1) end
-    end
-    sink[#sink + 1] = b
-    return b
-end
-
--- `onChanged` is a parameter rather than something the caller attaches afterwards,
--- because the placeholder needs OnTextChanged too and whichever of the two was set
--- last would silently win.
-local function EditBox(parent, h, onEnter, placeholder, onChanged)
-    local eb = CreateFrame("EditBox", nil, parent)
-    eb:SetHeight(h or 22)
-    eb:SetAutoFocus(false)
-    eb:SetFontObject("GameFontHighlightSmall")
-    eb:SetTextInsets(6, 6, 0, 0)
-    Backdrop(eb, C.input, 1)
-    eb:SetScript("OnEscapePressed", function(self)
-        if self.nugsBefore then self:SetText(self.nugsBefore) end
-        self:ClearFocus()
-    end)
-    eb:SetScript("OnEnterPressed", function(self)
-        self.nugsBefore = nil
-        self:ClearFocus()
-        if onEnter then onEnter(self:GetText()) end
-    end)
-    eb.nugsCommit = onEnter
-
-    local ph
-    if placeholder then
-        ph = Label(eb, placeholder, "GameFontDisableSmall", C.faint)
-        ph:SetPoint("LEFT", 7, 0)
-    end
-
-    -- The placeholder is updated on every change, user-driven or not, so clearing the
-    -- box from code brings it back. `onChanged` only fires for real typing.
-    local function update(self, user)
-        if ph then ph:SetShown(eb:GetText() == "") end
-        if user and onChanged then onChanged(eb:GetText()) end
-    end
-    eb:SetScript("OnTextChanged", update)
-    eb:SetScript("OnShow", update)
-    update()
-
-    return eb
-end
-
--- For a box that holds a setting: clicking away keeps what was typed, the way Enter
--- does, and Escape puts back what was there. `quiet` tells the box not to play or say
--- the result, which only Enter asks for.
-local function CommitOnBlur(eb)
-    eb:HookScript("OnEditFocusGained", function(self) self.nugsBefore = self:GetText() end)
-    eb:HookScript("OnEditFocusLost", function(self)
-        local before = self.nugsBefore
-        self.nugsBefore = nil
-        if before and self:GetText() ~= before then self.nugsCommit(self:GetText(), true) end
-    end)
-end
-
--- Typing belongs to the alert it was typed for, so it is settled before another one
--- is selected.
+-- Typing belongs to the alert it was typed for, so it is settled before another one is
+-- selected or this one is deleted.
 local function SettleTyping()
     local box = GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
-    if box and box.nugsCommit then box:ClearFocus() end
+    local parent = box
+    while parent and parent ~= window do parent = parent:GetParent() end
+    if parent then box:ClearFocus() end
 end
 
--- Wheel-scrolled area: no Blizzard scroll template, just a child frame we shift plus
--- a draggable position indicator on the right edge.
-local function ScrollArea(parent)
-    local scroll = CreateFrame("ScrollFrame", nil, parent)
-    local content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(1, 1)
-    scroll:SetScrollChild(content)
-    scroll.content = content
-
-    -- BAR_W is the grab area and is wider than the 3px line you can see: a 3px target
-    -- is not something anybody can reliably hit. It overlaps the right edge of the
-    -- rows underneath, which is why it is hidden outright when everything fits - an
-    -- invisible strip that eats row clicks would be worse than no bar at all.
-    local BAR_W = 9
-
-    local bar = CreateFrame("Frame", nil, scroll)
-    bar:SetPoint("TOPRIGHT", 0, 0)
-    bar:SetPoint("BOTTOMRIGHT", 0, 0)
-    bar:SetWidth(BAR_W)
-    bar:EnableMouse(true)
-
-    local track = bar:CreateTexture(nil, "ARTWORK")
-    track:SetPoint("TOPRIGHT", 0, 0)
-    track:SetPoint("BOTTOMRIGHT", 0, 0)
-    track:SetWidth(3)
-    track:SetColorTexture(1, 1, 1, 0.05)
-
-    local thumb = CreateFrame("Frame", nil, bar)
-    thumb:SetWidth(BAR_W)
-    thumb:EnableMouse(true)
-    local thumbTex = thumb:CreateTexture(nil, "OVERLAY")
-    thumbTex:SetPoint("TOPRIGHT", 0, 0)
-    thumbTex:SetPoint("BOTTOMRIGHT", 0, 0)
-    thumbTex:SetWidth(3)
-    thumbTex:SetColorTexture(unpack(C.accent))
-
-    local function MaxScroll()
-        return math.max(0, (content:GetHeight() or 1) - (scroll:GetHeight() or 1))
-    end
-
-    local function ScrollTo(value)
-        scroll:SetVerticalScroll(math.max(0, math.min(MaxScroll(), value)))
-        scroll:UpdateBar()
-    end
-
-    function scroll:UpdateBar()
-        local viewH    = self:GetHeight() or 1
-        local totalH   = content:GetHeight() or 1
-        local maxScrol = math.max(0, totalH - viewH)
-        if self:GetVerticalScroll() > maxScrol then self:SetVerticalScroll(maxScrol) end
-        if maxScrol <= 0 then
-            bar:Hide()
-            return
-        end
-        bar:Show()
-        local frac   = math.min(1, viewH / totalH)
-        local thumbH = math.max(20, viewH * frac)
-        local travel = viewH - thumbH
-        local pos    = (self:GetVerticalScroll() / maxScrol) * travel
-        thumb:SetHeight(thumbH)
-        thumb:ClearAllPoints()
-        thumb:SetPoint("TOPRIGHT", bar, "TOPRIGHT", 0, -pos)
-        -- Kept for the drag maths below, which needs the travel distance and cannot
-        -- recompute it from a frame mid-drag without fighting its own SetPoint.
-        self.thumbTravel = travel
-    end
-
-    -- Cursor position comes back in screen pixels at the root scale, so it has to be
-    -- divided by the frame's effective scale before it can be compared with anything
-    -- measured off the frame itself.
-    local function CursorY()
-        local _, y = GetCursorPosition()
-        return y / (thumb:GetEffectiveScale() or 1)
-    end
-
-    local function OnDrag(self)
-        local travel = scroll.thumbTravel or 0
-        if travel <= 0 then return end
-        -- Cursor down is a decreasing y, and scrolling down is an increasing scroll
-        -- value, hence grab minus now rather than the other way round.
-        local delta = (self.grabY - CursorY()) * (MaxScroll() / travel)
-        ScrollTo(self.grabScroll + delta)
-    end
-
-    thumb:SetScript("OnMouseDown", function(self)
-        self.grabY      = CursorY()
-        self.grabScroll = scroll:GetVerticalScroll()
-        thumbTex:SetColorTexture(1, 1, 1, 0.9)
-        self:SetScript("OnUpdate", OnDrag)
-    end)
-    -- OnHide as well as OnMouseUp: releasing the button outside the frame does not
-    -- always deliver OnMouseUp, and an OnUpdate left running would drag the list
-    -- around with the cursor forever.
-    local function EndDrag(self)
-        self:SetScript("OnUpdate", nil)
-        thumbTex:SetColorTexture(unpack(C.accent))
-    end
-    thumb:SetScript("OnMouseUp", EndDrag)
-    thumb:SetScript("OnHide", EndDrag)
-
-    -- Clicking the track pages toward the click rather than jumping to it. A jump
-    -- would be a guess at where in the list that pixel means; a page is the same thing
-    -- the wheel does, only faster.
-    bar:SetScript("OnMouseDown", function(self)
-        local viewH = scroll:GetHeight() or 1
-        local top   = thumb:GetTop()
-        local bot   = thumb:GetBottom()
-        local y     = CursorY()
-        if top and bot and y <= top and y >= bot then return end   -- on the thumb
-        ScrollTo(scroll:GetVerticalScroll() + ((top and y > top) and -viewH or viewH))
-    end)
-
-    -- A frame positioned by anchors measures 0 until a layout pass has run, so a
-    -- caller that sized its content from scroll:GetWidth() on the very first call
-    -- builds every row zero-wide - the "the list is empty until I click a second
-    -- time" bug. Only corrected when it is still zero, because several callers set a
-    -- deliberate width and clobbering those would trade this bug for a layout one.
-    --
-    -- The width of the *scroll frame* is checked too, and that is not belt and
-    -- braces. This fires during the first layout pass while the scroll frame itself
-    -- still measures 0, so without the guard it copies that 0 onto the content, the
-    -- content is then no longer "unset", and nothing ever corrects it. Rows anchored
-    -- to the content's two top corners come out zero-wide - which still *draws*,
-    -- because a FontString does not clip to its parent, but a zero-wide button has no
-    -- hit rectangle. That is a list you can read and cannot click.
-    scroll:SetScript("OnSizeChanged", function(self)
-        local w = self:GetWidth() or 0
-        if w > 1 and (self.content:GetWidth() or 0) <= 1 then
-            self.content:SetWidth(w)
-        end
-        if self.UpdateBar then self:UpdateBar() end
-    end)
-
-    scroll:EnableMouseWheel(true)
-    scroll:SetScript("OnMouseWheel", function(self, delta)
-        local viewH    = self:GetHeight() or 1
-        local maxScrol = math.max(0, (content:GetHeight() or 1) - viewH)
-        self:SetVerticalScroll(math.max(0, math.min(maxScrol, self:GetVerticalScroll() - delta * 34)))
-        self:UpdateBar()
-    end)
-
-    return scroll
-end
-
---------------------------------------------------------------------------------
--- Floating lists
---
--- A cycling button is fine for three or four options and useless for forty-four:
--- with LibSharedMedia loaded the font list is as long as the window, and clicking
--- through it one entry at a time is not a way to choose anything.
---
--- A dropdown would be the obvious widget, but Blizzard has renamed that one twice in
--- two expansions. This is a plain popup list, ported from nugsCooldownPulse, and every
--- font name is drawn in its own font so the choice is visible before you make it.
---------------------------------------------------------------------------------
-
--- Popups share the window's near-black background, which makes a floating list hard
--- to separate from the panel behind it. This lifts the fill and draws an accent edge
--- so the thing reads as sitting ON TOP of the window rather than being part of it.
-local POPUP_BG = { 0.13, 0.13, 0.15, 0.98 }
-
-local function PopupChrome(frame)
-    Backdrop(frame, POPUP_BG, 1)
-    for _, p in ipairs({ { "TOPLEFT", "TOPRIGHT", "h" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "h" },
-                         { "TOPLEFT", "BOTTOMLEFT", "v" }, { "TOPRIGHT", "BOTTOMRIGHT", "v" } }) do
-        local edge = frame:CreateTexture(nil, "OVERLAY")
-        edge:SetPoint(p[1]); edge:SetPoint(p[2])
-        if p[3] == "h" then edge:SetHeight(1) else edge:SetWidth(1) end
-        edge:SetColorTexture(0.35, 0.72, 1.00, 0.55)
-    end
-end
-
--- SetPropagateKeyboardInput is protected during combat, and a blocked call is not a
--- Lua error: pcall does not contain it, it raises ADDON_ACTION_BLOCKED and taints the
--- addon for the rest of the session. So it is never called inside a lockdown, and the
--- next key pressed after combat ends restores propagation on its own.
-local function SafePropagate(frame, value)
-    if InCombatLockdown() then return end
-    frame:SetPropagateKeyboardInput(value)
-end
-
--- Listen for Escape, but never at the price of the keyboard. A frame that listens
--- without passing keys on swallows all of them, and passing them on cannot be switched
--- on in combat - so one first built mid-fight stays deaf until it is next opened.
-local function ListenForKeys(frame)
-    local function listen()
-        if frame.nugsListening or InCombatLockdown() then return end
-        frame.nugsListening = true
-        frame:SetPropagateKeyboardInput(true)
-        frame:EnableKeyboard(true)
-    end
-    frame:EnableKeyboard(false)
-    frame:HookScript("OnShow", listen)
-    listen()
-end
-
--- Shared behaviour for every floating list: closes when you click away from it,
--- closes on Escape, and never outlives the window it belongs to.
---
--- There is no "clicked anywhere" event, so the outside click is caught by a full
--- screen button underneath the popup, shown and hidden with it. It swallows the click
--- that dismisses - first click closes, second one acts - which is how every dropdown
--- in the game behaves, Blizzard's included.
-local function AttachPopupBehaviour(popup)
-    local catcher = CreateFrame("Button", nil, UIParent)
-    catcher:SetAllPoints(UIParent)
-    catcher:RegisterForClicks("AnyUp")
-    catcher:Hide()
-    catcher:SetScript("OnClick", function() popup:Hide() end)
-
-    -- Escape closes the list rather than the window behind it. Propagation is left on
-    -- for every other key, so this never swallows movement or typing; it is turned off
-    -- only for the Escape actually being handled, which is what stops the same press
-    -- also reaching CloseSpecialWindows and shutting the window.
-    ListenForKeys(popup)
-    popup:SetScript("OnKeyDown", function(self, key)
-        if key == "ESCAPE" and not InCombatLockdown() then
-            SafePropagate(self, false)
-            self:Hide()
-        else
-            SafePropagate(self, true)
-        end
-    end)
-
-    -- The anchor is read back from the popup's own SetPoint rather than passed in, so
-    -- this works for every caller without any of them having to remember to say who
-    -- owns them. IsVisible is false when any ancestor is hidden, which is exactly the
-    -- case being watched for.
-    local function WatchOwner(self)
-        if self.owner and not self.owner:IsVisible() then self:Hide() end
-    end
-
-    popup:HookScript("OnShow", function(self)
-        local _, relativeTo = self:GetPoint(1)
-        self.owner = relativeTo
-        self:SetScript("OnUpdate", WatchOwner)
-        catcher:SetFrameStrata(self:GetFrameStrata())
-        catcher:SetFrameLevel(110)
-        self:SetFrameLevel(120)
-        catcher:Show()
-    end)
-    popup:HookScript("OnHide", function(self)
-        self:SetScript("OnUpdate", nil)
-        SafePropagate(self, true)
-        catcher:Hide()
-    end)
-    -- Frames are born shown, so without this the first opening is not a change and
-    -- nothing above runs for it.
-    popup:Hide()
-    return popup
-end
-
--- Drops down if there is room and opens upwards if there is not. Clamping alone would
--- slide the list over the button that opened it, hiding the thing being changed.
-local function PlacePopup(popup, anchorTo)
-    popup:ClearAllPoints()
-    local below = (anchorTo:GetBottom() or 0) - popup:GetHeight()
-    if below < 20 then
-        popup:SetPoint("BOTTOMLEFT", anchorTo, "TOPLEFT", 0, 2)
+-- When the alert fires, in one sentence.
+local WHOM = { player = "you", target = "your target", focus = "your focus", pet = "your pet" }
+local function Sentence(a)
+    if not a.spellID then return "No spell chosen yet, so it never fires." end
+    local name, whom = SpellName(a.spellID), WHOM[a.unit] or a.unit
+    local n = a.minStacks or 0
+    local out
+    if a.trigger == "missing" then
+        out = n > 1 and ("Shows while %s is below %d stacks on %s."):format(name, n, whom)
+            or ("Shows while %s is missing from %s."):format(name, whom)
+    elseif a.trigger == "loss" then
+        out = n > 1 and ("Flashes when %s falls below %d stacks on %s."):format(name, n, whom)
+            or ("Flashes when %s drops off %s."):format(name, whom)
+    elseif a.mode == "hold" then
+        out = n > 1 and ("Stays up while %s has %d stacks or more on %s."):format(name, n, whom)
+            or ("Stays up while %s is on %s."):format(name, whom)
     else
-        popup:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -2)
+        out = n > 1 and ("Flashes when %s reaches %d stacks on %s."):format(name, n, whom)
+            or ("Flashes when %s comes up on %s."):format(name, whom)
     end
-    popup:Show()
-end
-
-local function EnsurePopup(existing, width, height)
-    if existing then return existing end
-    local popup = CreateFrame("Frame", nil, UIParent)
-    popup:SetSize(width, height)
-    popup:SetFrameStrata("FULLSCREEN_DIALOG")
-    popup:EnableMouse(true)
-    popup:SetClampedToScreen(true)
-    PopupChrome(popup)
-    popup.scroll = ScrollArea(popup)
-    popup.scroll:SetPoint("TOPLEFT", 5, -5)
-    popup.scroll:SetPoint("BOTTOMRIGHT", -5, 5)
-    popup.rows = {}
-    AttachPopupBehaviour(popup)
-    return popup
-end
-
--- Builds the rows for a popup from a media list. `style` is handed each row so the
--- font list can draw every name in its own face.
-local function FillPopup(popup, entries, onPick, style)
-    local content = popup.scroll.content
-    -- Width from the popup's own SetSize, NOT from scroll:GetWidth(). The scroll is
-    -- sized by anchors, so on the very first call - the frame having been created
-    -- microseconds earlier with no layout pass yet - it measures 0, every row is built
-    -- zero-wide, and the list looks empty until you click a second time.
-    content:SetWidth(popup:GetWidth() - 10)
-
-    for index, entry in ipairs(entries) do
-        local row = popup.rows[index]
-        if not row then
-            row = CreateFrame("Button", nil, content)
-            row:SetHeight(22)
-            row:SetPoint("TOPLEFT", 0, -(index - 1) * 22)
-            row:SetPoint("TOPRIGHT", 0, -(index - 1) * 22)
-            row.stripe = row:CreateTexture(nil, "BACKGROUND")
-            row.stripe:SetAllPoints()
-            row.stripe:SetColorTexture(1, 1, 1, 0)
-            row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            row.label:SetPoint("LEFT", 6, 0)
-            row.label:SetPoint("RIGHT", -6, 0)
-            row.label:SetJustifyH("LEFT")
-            row.label:SetWordWrap(false)
-            row:SetScript("OnEnter", function(self) self.stripe:SetColorTexture(unpack(C.rowB)) end)
-            row:SetScript("OnLeave", function(self) self.stripe:SetColorTexture(1, 1, 1, 0) end)
-            popup.rows[index] = row
-        end
-
-        row.label:SetFontObject("GameFontHighlightSmall")
-        row.label:SetText(entry.name)
-        if style then style(row, entry) end
-        row:SetScript("OnClick", function()
-            onPick(entry)
-            popup:Hide()
-        end)
-        row:Show()
-    end
-
-    for index = #entries + 1, #popup.rows do popup.rows[index]:Hide() end
-
-    content:SetHeight(math.max(1, #entries * 22))
-    popup.scroll:SetVerticalScroll(0)
-    popup.scroll:UpdateBar()
-end
-
-local fontPopup
-
-local function ToggleFontPicker(anchorTo, onPick)
-    if fontPopup and fontPopup:IsShown() then fontPopup:Hide() return end
-    fontPopup = EnsurePopup(fontPopup, 232, 268)
-    FillPopup(fontPopup, NBA.FontList(), function(entry) onPick(entry.name) end,
-        function(row, entry)
-            -- Preview in the font itself; fall back quietly if the file will not load,
-            -- and say so rather than showing a name that will not draw.
-            local ok, applied = pcall(row.label.SetFont, row.label, entry.path, 13, "")
-            if not ok or applied == false then
-                row.label:SetFontObject("GameFontHighlightSmall")
-                row.label:SetText(entry.name .. " |cff888888(unavailable)|r")
-            end
-        end)
-    PlacePopup(fontPopup, anchorTo)
-end
-
-local soundPopup
-
--- Clicking a row picks it AND plays it, because a list of sound names tells you
--- nothing until you hear one.
-local function ToggleSoundPicker(anchorTo, onPick)
-    if soundPopup and soundPopup:IsShown() then soundPopup:Hide() return end
-    soundPopup = EnsurePopup(soundPopup, 232, 268)
-
-    local entries = { { name = "No sound", none = true } }
-    for _, e in ipairs(NBA.SoundList()) do entries[#entries + 1] = e end
-    if #entries == 1 then
-        entries[#entries + 1] = { name = "|cff888888LibSharedMedia is not loaded|r", dead = true }
-    end
-
-    FillPopup(soundPopup, entries, function(entry)
-        if entry.dead then return end
-        onPick(entry.none and "" or entry.name)
-    end)
-    PlacePopup(soundPopup, anchorTo)
-end
-
-local voicePopup
-
--- Clicking a voice picks it and says its own name in it, for the same reason the sound
--- list plays: a list of voice names tells you nothing about how they sound.
-local function ToggleVoicePicker(anchorTo, onPick)
-    if voicePopup and voicePopup:IsShown() then voicePopup:Hide() return end
-    voicePopup = EnsurePopup(voicePopup, 232, 268)
-
-    local entries = NBA.TtsVoices()
-    if #entries == 0 then
-        entries = { { name = "|cff888888No voices on this client|r", dead = true } }
-    end
-
-    FillPopup(voicePopup, entries, function(entry)
-        if entry.dead then return end
-        onPick(entry.voiceID)
-    end)
-    PlacePopup(voicePopup, anchorTo)
-end
-
--- A button whose label is the current value and whose click opens one of the lists
--- above. `onOpen` is handed the button, so the popup anchors under the control that
--- opened it rather than under the window.
-local function MediaButton(parent, prefix, getter, onOpen)
-    local holder = CreateFrame("Frame", nil, parent)
-    holder:SetHeight(ROW_H)
-
-    local btn
-    btn = Button(holder, "", 100, ROW_H, function() onOpen(btn) end)
-    btn:MarkAsDropdown()
-    btn:SetPoint("LEFT", 0, 0)
-    btn:SetPoint("RIGHT", 0, 0)
-
-    holder.Refresh = function()
-        local v = getter()
-        if v == nil or v == "" then v = "none" end
-        btn:SetLabel(prefix .. ": " .. tostring(v))
-    end
-    sink[#sink + 1] = holder
-    return holder
+    if not a.enabled then return "Switched off. " .. out end
+    if (a.specID or 0) ~= 0 then out = out .. " " .. NBA.SpecName(a.specID) .. " only." end
+    return out
 end
 
 --------------------------------------------------------------------------------
--- Column layout
--- Widgets declare when they are relevant (`show`), and the column re-flows around
--- whatever is hidden. That is what lets one panel serve a flashing alert and a
--- holding one without leaving holes where the other's controls would have been.
---------------------------------------------------------------------------------
-
-local function NewColumn(parent, xOffset, width)
-    local col = { parent = parent, x = xOffset, width = width, items = {} }
-
-    function col:Add(region, height, show, indent)
-        local isText = region.GetObjectType and region:GetObjectType() == "FontString"
-        self.items[#self.items + 1] = {
-            region = region, h = height, show = show,
-            indent = indent or 0, stretch = not isText,
-        }
-        return region
-    end
-
-    -- The leading gap carries the section's own visibility, so a section that does not
-    -- apply leaves no hole where it would have been.
-    function col:Header(text, show)
-        self:Gap(6, show)
-        return self:Add(SectionHeader(self.parent, text), 22, show)
-    end
-
-    -- The declared height is a floor, not the answer. Layout measures the wrapped
-    -- text and uses whichever is larger - see the note there for why counting
-    -- newlines was never going to work.
-    function col:Hint(text, show)
-        local fs = Label(self.parent, text, "GameFontDisableSmall", C.faint)
-        fs:SetWordWrap(true)
-        return self:Add(fs, 16, show)
-    end
-
-    function col:Gap(h, show)
-        self.items[#self.items + 1] = { h = h, show = show }
-    end
-
-    function col:Layout()
-        local y = 0
-        for _, item in ipairs(self.items) do
-            local visible = (not item.show) or item.show()
-            if item.region then
-                if visible then
-                    item.region:Show()
-                    item.region:ClearAllPoints()
-                    item.region:SetPoint("TOPLEFT", self.parent, "TOPLEFT",
-                        self.x + item.indent, -y)
-                    local h = item.h
-                    if item.stretch then
-                        item.region:SetPoint("TOPRIGHT", self.parent, "TOPLEFT",
-                            self.x + self.width, -y)
-                    else
-                        item.region:SetWidth(self.width - item.indent)
-                        -- Measured, not declared. Every explanatory line in this
-                        -- window wraps, and the height they were given only ever
-                        -- counted the newlines somebody typed - so a two-line hint
-                        -- was allotted one line's worth and the control under it was
-                        -- drawn through the tail of the sentence. Asking the
-                        -- FontString how tall it actually became is the only version
-                        -- of this that cannot drift as the wording changes.
-                        local sh = item.region.GetStringHeight and item.region:GetStringHeight()
-                        if sh and sh > 0 then h = math.max(h, math.ceil(sh) + 4) end
-                    end
-                    y = y + h
-                else
-                    item.region:Hide()
-                end
-            elseif visible then
-                y = y + item.h
-            end
-        end
-        return y
-    end
-
-    return col
-end
-
---------------------------------------------------------------------------------
--- Readability marks
+-- Will it work in a fight
 --
 -- The one thing this window knows that the player cannot find out any other way.
 -- Phrased as what will happen on a pull, not as an API fact, because that is the
 -- question actually being asked.
 --------------------------------------------------------------------------------
-
-local STATUS_COLOR = {
-    collides       = C.bad,
-    always         = C.good,
-    bridge         = C.accent,
-    ["bridge-add"] = C.warn,
-    ["bridge-off"] = C.warn,
-    sometimes      = C.warn,
-    never          = C.bad,
-    none           = C.faint,
-}
-
-local STATUS_SHORT = {
-    collides       = "another spell shares this name",
-    always         = "reads everywhere",
-    bridge         = "reads via Cooldown Manager",
-    ["bridge-add"] = "add it to the Cooldown Manager",
-    ["bridge-off"] = "needs the Cooldown Manager on",
-    sometimes      = "out of combat only",
-    never          = "never reads in combat",
-    none           = "no spell chosen",
+local STATUS = {
+    always         = { C.good,  "Works everywhere" },
+    bridge         = { C.good,  "Works, via Cooldown Manager" },
+    ["bridge-add"] = { C.warn,  "Add to Cooldown Manager" },
+    ["bridge-off"] = { C.warn,  "Turn on Cooldown Manager" },
+    sometimes      = { C.warn,  "Out of combat only" },
+    never          = { C.bad,   "Never in combat" },
+    collides       = { C.bad,   "Shares its name" },
+    none           = { C.faint, "No spell chosen" },
 }
 
 local function StatusFor(spellID)
     local key, why = NBA.SpellStatus(spellID)
-    return key, why, STATUS_COLOR[key] or C.faint, STATUS_SHORT[key] or key
+    local s = STATUS[key] or { C.faint, key }
+    return s[1], s[2], why
+end
+
+local function Paint(color, text)
+    return ("|cff%02x%02x%02x%s|r"):format(color[1] * 255, color[2] * 255, color[3] * 255, text)
 end
 
 --------------------------------------------------------------------------------
--- Alert list
+-- Rows
 --------------------------------------------------------------------------------
 
-local function SelectAlert(id)
-    SettleTyping()
-    selectedID = id
-    RebuildAlertList()
-    NBA.RefreshOptions()
+-- Short ways to say "this setting of the alert" and "this setting for all of them".
+local function Alert(key, row)
+    row.get = function() return A()[key] end
+    row.set = function(v) A()[key] = v end
+    row.default = function() return DEFAULTS[key] end
+    return row
 end
 
--- The list is grouped by the spec each alert is pinned to, because an alert list is
--- spec-specific in practice and a flat one stops being readable at about a dozen
--- entries. Order within a group is still the order you put them in.
+-- `after` runs once the setting is stored.
+local function General(key, row, after)
+    row.get = function() return NBA.db[key] end
+    row.set = function(v)
+        NBA.db[key] = v
+        if after then after() end
+    end
+    row.default = function() return NBA.defaults[key] end
+    return row
+end
+
+-- A card about the selected alert: gone while there is none.
+local function AlertCard(page, title, show)
+    return page:Card(title, function() return Has() and (not show or show()) end)
+end
+
+-- An (i) after a row's name, for what is worth knowing but not worth reading every time.
+local function Info(row, lines)
+    local b = CreateFrame("Button", nil, row)
+    b:SetSize(18, 18)
+    local glyph = Kit.Glyph(b, "info", 12, Kit.C.faint)
+    glyph:SetPoint("CENTER")
+    b:SetScript("OnEnter", function(self)
+        glyph:SetVertexColor(1, 1, 1)
+        Kit.ShowTip(self, row.opts.label, lines)
+    end)
+    b:SetScript("OnLeave", function()
+        glyph:SetVertexColor(unpack(Kit.C.faint))
+        GameTooltip:Hide()
+    end)
+    row:Watch(b)
+    local fit = row.Fit
+    function row:Fit(width)
+        local h = fit(self, width)
+        b:ClearAllPoints()
+        b:SetPoint("LEFT", self.label, "LEFT", (self.label:GetStringWidth() or 0) + 4, 0)
+        return h
+    end
+    return row
+end
+
+-- A short field at the end of its row, where Card:Input takes a line of its own.
+local function FieldRow(card, width, o)
+    local row = card:Row(o, width, 28)
+    local box = Kit.Field(row, setmetatable({ set = function(text)
+        o.set(text)
+        window:Changed()
+    end }, { __index = o }))
+    box:SetWidth(width)
+    row.control, row.box = box, box
+    row:Watch(box)
+    function row:Update() box:Sync() end
+    return row
+end
+
+-- A dropdown over a list of { key, label }.
+local function Pick(row, options)
+    row.text = function()
+        for _, o in ipairs(options()) do if o.key == row.get() then return o.label end end
+        return tostring(row.get())
+    end
+    row.items = function()
+        local out = {}
+        for _, o in ipairs(options()) do
+            out[#out + 1] = { text = o.label, icon = o.icon, checked = o.key == row.get(), func = function()
+                row.set(o.key)
+                window:Changed()
+            end }
+        end
+        return out
+    end
+    return row
+end
+
+--------------------------------------------------------------------------------
+-- The alerts, in the rail
+--
+-- Grouped by the spec each alert is pinned to, because an alert list is spec-specific in
+-- practice and a flat one stops being readable at about a dozen entries. Order within a
+-- group is still the order you put them in.
 --
 -- Groups come out: Any spec, the spec you are in, the rest of your class, then other
 -- classes. That puts everything that can fire today at the top and everything that
--- belongs to a character you are not playing at the bottom, which is the order you
--- want when you open the window to fix one thing.
+-- belongs to a character you are not playing at the bottom.
+--------------------------------------------------------------------------------
+local ROW_H, HEAD_H = 42, 26
+local list, rows, heads, tools = nil, {}, {}, {}
+
 local function AlertGroups()
     local db = NBA.db
     local byID, order = {}, {}
-
     for _, id in ipairs(db.order) do
         local a = db.alerts[id]
         if a then
@@ -1109,254 +254,246 @@ local function AlertGroups()
     end
 
     local current = NBA.CurrentSpecID()
-    local function rank(g)
-        if g.specID == 0        then return 0 end
-        if g.specID == current  then return 1 end
-        local standing = NBA.SpecStanding(g.specID)
-        if standing == "inactive" then return 2 end
-        return 3
-    end
-
     for _, g in ipairs(order) do
         g.name, g.icon = NBA.SpecInfo(g.specID)
-        g.standing = (g.specID == 0) and "active" or NBA.SpecStanding(g.specID)
-        g.rank = rank(g)
+        g.standing = NBA.SpecStanding(g.specID)
+        g.rank = g.specID == 0 and 0 or g.specID == current and 1 or g.standing ~= "other" and 2 or 3
     end
-
     table.sort(order, function(a, b)
         if a.rank ~= b.rank then return a.rank < b.rank end
         return (a.name or "") < (b.name or "")
     end)
-
     return order
 end
 
-local function GroupHeader(parent)
-    local row = CreateFrame("Button", nil, parent)
-    row:SetHeight(22)
-    Backdrop(row, { 1, 1, 1, 0.045 }, nil)
+local ShowSelected
+local function SelectAlert(id)
+    SettleTyping()
+    selectedID = id
+    NBA.RefreshOptions()
+    ShowSelected()
+end
 
-    row.arrow = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    row.arrow:SetPoint("LEFT", 8, 0)
-    row.arrow:SetWidth(12)
+local function SetEnabled(id, on)
+    NBA.db.alerts[id].enabled = on
+    if not on then NBA.Display:Stop(id) end
+    NBA.RefreshOptions()
+end
 
-    row.icon = row:CreateTexture(nil, "ARTWORK")
-    row.icon:SetSize(14, 14)
-    row.icon:SetPoint("LEFT", row.arrow, "RIGHT", 2, 0)
-    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-
-    row.name = Label(row, "", "GameFontNormalSmall", C.accent)
-    row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
-
-    row.count = Label(row, "", "GameFontDisableSmall", C.faint)
-    row.count:SetPoint("RIGHT", -8, 0)
+local function NewRow(i)
+    local row = Kit.ListRow(list.content, { toggle = true, height = ROW_H - 2 })
+    -- The readability mark sits on the icon's corner, with a rim to lift it off the art.
+    local rim = Kit.Glyph(row, "disc", 12, Kit.C.rail, "OVERLAY", 1)
+    rim:SetPoint("CENTER", row.icon, "BOTTOMRIGHT", -1, 1)
+    row.dot = Kit.Glyph(row, "disc", 8, C.faint, "OVERLAY", 2)
+    row.dot:SetPoint("CENTER", rim)
+    row.onClick = function(self, button)
+        if button == "RightButton" then
+            SetEnabled(self.alertID, not NBA.db.alerts[self.alertID].enabled)
+        end
+        SelectAlert(self.alertID)
+    end
+    row.onToggle = function(self, on) SetEnabled(self.alertID, on) end
+    row:HookScript("OnEnter", function(self)
+        local a = NBA.db.alerts[self.alertID]
+        if not a then return end
+        local color, short = StatusFor(a.spellID)
+        Kit.ShowTip(self, AlertName(a), { Sentence(a), Paint(color, short) }, "ANCHOR_RIGHT")
+    end)
+    row:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    rows[i] = row
     return row
 end
 
-RebuildAlertList = function()
-    if not alertList then return end
-    local db = NBA.db
-    local content = alertList.content
-    alertList.rows    = alertList.rows or {}
-    alertList.headers = alertList.headers or {}
-
-    local groups = AlertGroups()
-    local y, usedRows, usedHeaders = 0, 0, 0
-
-    for _, group in ipairs(groups) do
-        usedHeaders = usedHeaders + 1
-        local header = alertList.headers[usedHeaders] or GroupHeader(content)
-        alertList.headers[usedHeaders] = header
-
-        local collapsed = db.collapsed[group.specID] and true or false
-
-        header:SetPoint("TOPLEFT", 0, -y)
-        header:SetPoint("TOPRIGHT", 0, -y)
-        header.arrow:SetText(collapsed and "+" or "-")
-        header.icon:SetShown(group.icon ~= nil)
-        if group.icon then header.icon:SetTexture(group.icon) end
-        header.name:SetText(group.name)
-        -- Another class's alerts are not broken, they are simply not yours today, and
-        -- the list says which by colour rather than by hiding them.
-        header.name:SetTextColor(unpack(group.standing == "other" and C.faint or C.accent))
-        header.count:SetText(("%d"):format(#group.ids))
-        header:SetScript("OnClick", function()
-            db.collapsed[group.specID] = not db.collapsed[group.specID]
-            RebuildAlertList()
-        end)
-        header:Show()
-        y = y + 23
-
-        if not collapsed then
-            for _, id in ipairs(group.ids) do
-                usedRows = usedRows + 1
-                y = RebuildAlertRow(content, usedRows, id, group, y)
-            end
-        end
+local function NewHead(i)
+    local head = Kit.ListHead(list.content)
+    head.icon = head:CreateTexture(nil, "ARTWORK")
+    head.icon:SetSize(14, 14)
+    head.icon:SetPoint("LEFT", 21, 0)
+    head.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    head.onClick = function(self)
+        local folded = NBA.db.collapsed
+        folded[self.specID] = not folded[self.specID]
+        NBA.RefreshOptions()
     end
-
-    for i = usedHeaders + 1, #alertList.headers do alertList.headers[i]:Hide() end
-    for i = usedRows   + 1, #alertList.rows    do alertList.rows[i]:Hide()    end
-
-    content:SetHeight(math.max(1, y))
-    alertList:UpdateBar()
+    heads[i] = head
+    return head
 end
 
-RebuildAlertRow = function(content, index, id, group, y)
-    local db  = NBA.db
-    local a   = db.alerts[id]
-    local row = alertList.rows[index]
-    if not row then
-            row = CreateFrame("Button", nil, content)
-            row:SetHeight(32)
-            Backdrop(row, C.rowA, nil)
+local function RowSub(a)
+    local when = a.trigger == "loss" and "on drop" or a.trigger == "missing" and "when missing"
+        or a.mode == "hold" and "on gain, held" or "on gain, flash"
+    if a.unit ~= "player" then return NBA.UnitLabel(a.unit) .. ", " .. when end
+    return (when:gsub("^%l", string.upper))
+end
 
-            row.icon = row:CreateTexture(nil, "ARTWORK")
-            row.icon:SetSize(22, 22)
-            row.icon:SetPoint("LEFT", 8, 0)
-            row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+local function RefreshList()
+    local db = NBA.db
+    A()
+    local y, usedRows, usedHeads = 0, 0, 0
+    local canUp, canDown = false, false
+    for _, group in ipairs(AlertGroups()) do
+        usedHeads = usedHeads + 1
+        local head = heads[usedHeads] or NewHead(usedHeads)
+        local open = not db.collapsed[group.specID]
+        head.specID = group.specID
+        head:SetPoint("TOPLEFT", 0, -y)
+        head:SetPoint("TOPRIGHT", 0, -y)
+        -- Another class's alerts are not broken, they are simply not yours today, and the
+        -- list says which by colour rather than by hiding them.
+        head:Set({ title = group.name, count = tostring(#group.ids), open = open,
+                   color = group.standing == "other" and Kit.C.faint or nil })
+        head.icon:SetShown(group.icon ~= nil)
+        head.icon:SetTexture(group.icon)
+        head.title:SetPoint("LEFT", group.icon and 42 or 21, 0)
+        head:Show()
+        y = y + HEAD_H
 
-            -- Both lines stop short of the status dot and neither wraps, so a long
-            -- spell name is cut with an ellipsis instead of growing under the dot.
-            row.name = Label(row, "", "GameFontHighlightSmall")
-            row.name:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, -1)
-            row.name:SetPoint("RIGHT", row, "RIGHT", -20, 0)
-            row.name:SetWordWrap(false)
-
-            row.sub = Label(row, "", "GameFontDisableSmall", C.faint)
-            row.sub:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 8, 1)
-            row.sub:SetPoint("RIGHT", row, "RIGHT", -20, 0)
-            row.sub:SetWordWrap(false)
-
-            row.mark = row:CreateTexture(nil, "OVERLAY")
-            row.mark:SetSize(3, 24)
-            row.mark:SetPoint("LEFT", 0, 0)
-            row.mark:SetColorTexture(unpack(C.accent))
-
-            row.dot = row:CreateTexture(nil, "OVERLAY")
-            row.dot:SetSize(6, 6)
-            row.dot:SetPoint("RIGHT", -8, 0)
-            row.dot:SetTexture("Interface\\Buttons\\WHITE8X8")
-
-            -- Right-click enables or disables rather than opening a menu: it is the
-            -- only per-row action worth a click of its own, and a menu for one item is
-            -- a menu nobody reads.
-            row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-            alertList.rows[index] = row
-    end
-
-    -- An alert belonging to a class you are not playing is dimmed rather than hidden.
-    -- It is not broken and it is not switched off; it simply cannot fire on this
-    -- character, and hiding it would make a profile look like it had lost entries.
-    local elsewhere = (group.standing == "other")
-    local dim       = elsewhere or not a.enabled
-
-    row.alertID = id
-    row:SetPoint("TOPLEFT", 0, -y)
-    row:SetPoint("TOPRIGHT", 0, -y)
-
-    local label = a.name
-    if a.spellID and (not a.name or a.name == "" or a.name:match("^Alert %d+$")) then
-        label = (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(a.spellID)) or a.name
-    end
-    row.icon:SetTexture(NBA.AlertIcon(a))
-    row.icon:SetDesaturated(dim)
-    row.icon:SetAlpha(elsewhere and 0.45 or 1)
-    row.name:SetText(label)
-    row.name:SetTextColor(unpack(dim and C.faint or C.text))
-
-    local trig = "on gain"
-    if a.trigger == "loss"    then trig = "on drop"    end
-    if a.trigger == "missing" then trig = "when missing" end
-    row.sub:SetText(string.format("%s  |cff666666%s, %s|r",
-        NBA.UnitLabel(a.unit), trig,
-        (a.trigger ~= "missing" and a.mode == "hold") and "held" or "flash"))
-
-    local _, _, colour = StatusFor(a.spellID)
-    row.dot:SetColorTexture(colour[1], colour[2], colour[3], dim and 0.3 or 1)
-
-    row.mark:SetShown(id == selectedID)
-    row.bgTex:SetColorTexture(unpack(id == selectedID and C.rowB or C.rowA))
-
-    row:SetScript("OnClick", function(self, button)
-        if button == "RightButton" then
-            local al = NBA.db.alerts[self.alertID]
-            al.enabled = not al.enabled
-            if not al.enabled then NBA.Display:Stop(self.alertID) end
+        for i, id in ipairs(group.ids) do
+            if id == selectedID then canUp, canDown = i > 1, i < #group.ids end
+            if open then
+                local a = db.alerts[id]
+                usedRows = usedRows + 1
+                local row = rows[usedRows] or NewRow(usedRows)
+                row.alertID, row.at = id, y
+                row:SetPoint("TOPLEFT", 0, -y)
+                row:SetPoint("TOPRIGHT", 0, -y)
+                local dim = group.standing == "other" or not a.enabled
+                row:Set({ title = AlertName(a), sub = RowSub(a), icon = NBA.AlertIcon(a),
+                          selected = id == selectedID, on = a.enabled, dim = dim })
+                local color = StatusFor(a.spellID)
+                row.dot:SetVertexColor(color[1], color[2], color[3], dim and 0.5 or 1)
+                row:Show()
+                y = y + ROW_H
+            end
         end
-        SelectAlert(self.alertID)
-    end)
-    row:Show()
+        y = y + 6
+    end
+    for i = usedHeads + 1, #heads do heads[i]:Hide() end
+    for i = usedRows + 1, #rows do rows[i]:Hide() end
+    list.content:SetHeight(math.max(1, y))
+    list:UpdateBar()
 
-    return y + 33
+    tools.up:SetGrey(not canUp)
+    tools.down:SetGrey(not canDown)
+    tools.delete:SetGrey(not Has())
+end
+
+-- Scrolls to the selected alert if it is out of view.
+function ShowSelected()
+    for _, row in ipairs(rows) do
+        if row:IsShown() and row.alertID == selectedID then
+            local top, view = list:GetVerticalScroll() or 0, list:GetHeight() or 0
+            if row.at < top then list:Go(row.at)
+            elseif row.at + ROW_H > top + view then list:Go(row.at + ROW_H - view) end
+        end
+    end
+end
+
+local function NewAlert()
+    local id = NBA.CreateAlert()
+    -- It lands in the "Any spec" group; opening that if it was folded up stops the
+    -- button looking like it did nothing.
+    NBA.db.collapsed[0] = nil
+    SelectAlert(id)
+    ShowSelected()
+end
+
+local function BuildList()
+    local body = window:RailBody()
+
+    local new = Kit.Button(body, "New alert", 116, 28, NewAlert, "primary")
+    new:SetIcon("plus", 11)
+    new:SetPoint("BOTTOMLEFT")
+
+    local function Tool(name, tip, x, kind, func)
+        local b = Kit.Button(body, "", 32, 28, func, kind)
+        b:SetIcon(name, 12)
+        b:SetPoint("BOTTOMRIGHT", x, 0)
+        b.tip = tip
+        tools[name == "trash" and "delete" or name] = b
+    end
+    local function Move(by)
+        NBA.MoveAlert(selectedID, by)
+        NBA.RefreshOptions()
+        ShowSelected()
+    end
+    Tool("up", "Move the selected alert up", -72, nil, function() Move(-1) end)
+    Tool("down", "Move the selected alert down", -36, nil, function() Move(1) end)
+    Tool("trash", "Delete the selected alert", 0, "danger", function()
+        if not Has() then return end
+        SettleTyping()
+        NBA.Display:Forget(selectedID)
+        NBA.DeleteAlert(selectedID)
+        NBA.RefreshOptions()
+    end)
+
+    list = Kit.Scroll(body, RAIL_W - 30)
+    list:SetPoint("TOPLEFT")
+    list:SetPoint("BOTTOMRIGHT", -10, 38)
+    Kit.Fade(list, Kit.C.rail)
 end
 
 --------------------------------------------------------------------------------
 -- The spell picker
 --
--- Overlays the settings side rather than opening a second window, because it is a
--- step in editing an alert and not a thing of its own.
---
--- Two sources, in this order: what is genuinely on the unit right now, and what has
--- been on this character before. The first is authoritative and is what makes the id
--- correct - the number printed on a website is as often the ability as the aura it
--- applies, and picking the aura off yourself cannot get that wrong. The second is
--- what makes the picker useful in a city with no buffs up.
+-- The Cooldown Manager's own list comes first because it is not a guess about what your
+-- spec procs - it is the game's list, every entry on it is readable in combat through the
+-- bridge, and it is therefore the answer for nearly every proc anyone would build an alert
+-- on. Live auras come second because they are authoritative about the *id* - the number
+-- printed on a website is as often the ability as the aura it applies - but say nothing
+-- about whether it will read in a raid. What this character has had before is last: only a
+-- convenience, for a city with no buffs up.
 --------------------------------------------------------------------------------
-
-local pickerUnit = "player"
-
--- Three sources, and the order is the point. The Cooldown Manager's own list is not a
--- guess about what your spec procs - it is the game's list, every entry on it is
--- readable in combat through the bridge, and it is therefore the answer for nearly
--- every proc anyone would build an alert on. Live auras come second because they are
--- authoritative about the *id* but say nothing about whether it will read in a raid.
--- The remembered catalog is last, because it is only a convenience.
-local SOURCES = {
-    { key = "cdm",  label = "Cooldown Manager (this spec)" },
-    { key = "live", label = "On a unit right now"          },
-    { key = "seen", label = "Everything seen before"       },
-}
-
-local pickerSource = "cdm"
+local PICK_W, PICK_H, PICK_LEFT, PICK_ROW = 660, 560, 176, 40
+local picker
+local source = "cdm"        -- cdm | seen | a unit
 
 local function PickerEntries(filter)
-    local out = {}
+    local out, note = {}, nil
+    local told      -- the note already says why the list is empty
 
-    if pickerSource == "cdm" then
+    if source == "cdm" then
         for _, e in ipairs(NBA.CooldownManagerList()) do
-            out[#out + 1] = {
-                spellID  = e.spellID, name = e.name, icon = e.icon,
-                category = e.category, tracked = true, rank = e.isBuff and 0 or 1,
-            }
+            out[#out + 1] = { spellID = e.spellID, name = e.name, icon = e.icon,
+                              kind = e.category, rank = e.isBuff and 0 or 1 }
+        end
+        if #out == 0 then
+            told = true
+            note = WARN .. "The Cooldown Manager has nothing tracked for this spec.|r Turn it on in "
+                .. "Blizzard's options and choose which buffs it watches."
+        else
+            note = "Blizzard's own list for the spec you are in. A spell here only works in a fight while "
+                .. "the Cooldown Manager is set to show it."
         end
 
-    elseif pickerSource == "live" then
-        local live = NBA.ScanAuras(pickerUnit)
-        if live then
-            for _, e in ipairs(live) do
-                out[#out + 1] = {
-                    spellID = e.spellID, name = e.name, icon = e.icon,
-                    harmful = e.harmful, rank = e.mine and 0 or 1,
-                }
-            end
+    elseif source == "seen" then
+        for spellID, e in pairs(NBA.char and NBA.char.catalog or {}) do
+            out[#out + 1] = { spellID = spellID, name = e.name or ("spell " .. spellID), icon = e.icon,
+                              kind = e.harmful and "Debuff" or nil, rank = 0 }
         end
+        note = "Everything this character has had, for finding one that is not up right now."
 
     else
-        local catalog = NBA.char and NBA.char.catalog
-        if catalog then
-            for spellID, e in pairs(catalog) do
-                out[#out + 1] = {
-                    spellID = spellID, name = e.name or ("spell " .. spellID),
-                    icon = e.icon, harmful = e.harmful, rank = 0,
-                }
-            end
+        local live, skipped, why = NBA.ScanAuras(source)
+        for _, e in ipairs(live or {}) do
+            out[#out + 1] = { spellID = e.spellID, name = e.name, icon = e.icon,
+                              kind = e.harmful and "Debuff" or nil, rank = e.mine and 0 or 1 }
+        end
+        told = NBA.AurasAreSecret() or not live
+        if NBA.AurasAreSecret() then
+            note = WARN .. "In combat the game will not list what is on a unit.|r Come back after the fight, "
+                .. "or use the Cooldown Manager's list."
+        elseif not live then
+            note = "Nothing to list: " .. why
+        else
+            note = "What is there right now, each with the exact id an alert needs."
+            if skipped > 0 then note = note .. (" %d more could not be read."):format(skipped) end
         end
     end
 
-    if filter and filter ~= "" then
-        local needle = filter:lower()
-        local kept = {}
+    if filter ~= "" then
+        local needle, kept = filter:lower(), {}
         for _, e in ipairs(out) do
             if e.name:lower():find(needle, 1, true) or tostring(e.spellID):find(needle, 1, true) then
                 kept[#kept + 1] = e
@@ -1364,1160 +501,804 @@ local function PickerEntries(filter)
         end
         out = kept
     end
-
     table.sort(out, function(x, y)
-        if x.rank ~= y.rank then return (x.rank or 0) < (y.rank or 0) end
-        return x.name < y.name
+        if x.rank ~= y.rank then return x.rank < y.rank end
+        if x.name ~= y.name then return x.name < y.name end
+        return x.spellID < y.spellID
     end)
-    return out
+    return out, note, told
 end
 
 local function ChooseSpell(spellID)
+    if not Has() then return end
     local a = A()
-    if not a then return end
     a.spellID = spellID
-    -- The alert takes the spell's name unless the player has already named it
-    -- something. An alert called "Alert 3" is a placeholder, not a decision.
-    if not a.name or a.name == "" or a.name:match("^Alert %d+$") or a.name == "My first alert" then
-        a.name = (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellID)) or a.name
-    end
+    -- The alert takes the spell's name unless the player has already named it something.
+    if IsPlaceholder(a.name) or a.name == "My first alert" then a.name = SpellName(spellID) end
     picker:Hide()
-    Apply()
-    RebuildAlertList()
-    NBA.RefreshOptions()
+    window:Changed()
 end
 
-local function BuildPicker(parent)
-    -- Opaque, not the window's 0.96: this is meant to occlude, and at 0.96 the panel
-    -- behind it reads through as a second set of headings sharing the same rows.
-    local f = Panel(parent, { C.bg[1], C.bg[2], C.bg[3], 1 })
-    f:SetAllPoints(parent)
-    f:EnableMouse(true)
-
-    -- Above every sibling in the content panel. Same numbers the dropdown popups in
-    -- the other nugs addons use, so an overlay is always at 120 whichever addon it is.
-    f:SetFrameLevel((parent:GetFrameLevel() or 0) + 120)
-
-    -- Hiding the panel underneath is not only about what can be seen. A shown panel
-    -- keeps taking mouse input through the gaps between this frame's own widgets, so
-    -- a click meant for a spell row can land on a slider behind it.
-    f:HookScript("OnShow", function(self)
-        local p = panels[currentKey]
-        if p then p.frame:Hide() end
-        SafePropagate(self, true)
-    end)
-    f:HookScript("OnHide", function(self)
-        SafePropagate(self, true)
-        NBA.RefreshOptions()
-    end)
-
-    -- Escape closes the picker rather than the window behind it. Propagation is left
-    -- on for every other key, so this never swallows movement or typing; it is turned
-    -- off only for the Escape actually being handled, which is what stops the same
-    -- press also reaching CloseSpecialWindows and shutting the whole window.
-    ListenForKeys(f)
-    f:SetScript("OnKeyDown", function(self, key)
-        if key == "ESCAPE" and not InCombatLockdown() then
-            SafePropagate(self, false)
-            self:Hide()
-        else
-            SafePropagate(self, true)
+-- Only the rows in view exist. The remembered list grows for as long as the character is
+-- played, and a row for every aura it ever had would be thousands of textures.
+local function DrawPickerRows()
+    local scroll, entries = picker.scroll, picker.entries
+    local first = math.floor((scroll:GetVerticalScroll() or 0) / PICK_ROW)
+    for i, row in ipairs(picker.rows) do
+        local e = entries[first + i]
+        row:SetShown(e ~= nil)
+        if e then
+            local color, short = StatusFor(e.spellID)
+            row.spellID = e.spellID
+            row:SetPoint("TOPLEFT", 0, -(first + i - 1) * PICK_ROW)
+            row:SetPoint("TOPRIGHT", 0, -(first + i - 1) * PICK_ROW)
+            row:Set({ title = e.name, sub = (e.kind and e.kind .. ", " or "") .. "id " .. e.spellID,
+                      icon = e.icon or "Interface\\Icons\\INV_Misc_QuestionMark",
+                      note = Paint(color, short), selected = e.spellID == A().spellID })
         end
-    end)
-
-    f:Hide()
-
-    local title = Label(f, "Choose the spell to watch", "GameFontNormal", C.gold)
-    title:SetPoint("TOPLEFT", 14, -12)
-
-    local close = Button(f, "Cancel", 70, 20, function() f:Hide() end)
-    close:SetPoint("TOPRIGHT", -12, -10)
-
-    local sourceBtn
-    sourceBtn = Button(f, "", 210, 20, function()
-        local index = 1
-        for i, s in ipairs(SOURCES) do if s.key == pickerSource then index = i break end end
-        pickerSource = SOURCES[(index % #SOURCES) + 1].key
-        RefreshPicker()
-    end)
-    sourceBtn:SetPoint("TOPLEFT", 14, -38)
-    f.sourceBtn = sourceBtn
-
-    local unitBtn
-    unitBtn = Button(f, "", 100, 20, function()
-        local list = NBA.UNITS
-        local index = 1
-        for i, u in ipairs(list) do if u.key == pickerUnit then index = i break end end
-        pickerUnit = list[(index % #list) + 1].key
-        RefreshPicker()
-    end)
-    unitBtn:SetPoint("LEFT", sourceBtn, "RIGHT", 6, 0)
-    f.unitBtn = unitBtn
-
-    local search = EditBox(f, 20, nil, "search by name or id", function() RefreshPicker() end)
-    search:SetPoint("LEFT", unitBtn, "RIGHT", 6, 0)
-    search:SetPoint("RIGHT", f, "RIGHT", -12, 0)
-    search:SetPoint("TOP", sourceBtn, "TOP", 0, 0)
-    f.search = search
-
-    local note = Label(f, "", "GameFontDisableSmall", C.faint)
-    note:SetPoint("TOPLEFT", 14, -64)
-    note:SetPoint("RIGHT", -12, 0)
-    note:SetWordWrap(true)
-    f.note = note
-
-    -- Hung off the bottom of the note rather than a fixed offset, because the note is
-    -- a different number of lines per source and a fixed one either wasted a band of
-    -- empty space or let the longest wording run down into the first row.
-    local list = ScrollArea(f)
-    list:SetPoint("TOPLEFT", note, "BOTTOMLEFT", -2, -10)
-    list:SetPoint("BOTTOMRIGHT", -12, 44)
-    -- Given a real width up front rather than left to the scroll frame's first
-    -- layout pass, exactly as the panels are. Every list in the suite that works
-    -- does this; the two that were left to resolve themselves are the two that broke.
-    list.content:SetWidth(CONTENT_W - 24)
-    f.list = list
-
-    -- Manual entry stays, because a buff you cannot currently put on yourself - a
-    -- raid cooldown somebody else presses - has no other way in.
-    local idLabel = Label(f, "or type a spell id:", "GameFontNormalSmall")
-    idLabel:SetPoint("BOTTOMLEFT", 14, 14)
-
-    local idBox = EditBox(f, 20, function(text)
-        local id = tonumber(text)
-        if not id then
-            NBA.Print("that is not a number.")
-            return
-        end
-        local name = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id)
-        if not name then
-            NBA.Print(("no spell %d exists on this client."):format(id))
-            return
-        end
-        ChooseSpell(id)
-    end, "e.g. 1719")
-    idBox:SetPoint("LEFT", idLabel, "RIGHT", 8, 0)
-    idBox:SetWidth(120)
-
-    return f
-end
-
-RefreshPicker = function()
-    if not picker or not picker:IsShown() then return end
-
-    local label = pickerSource
-    for _, s in ipairs(SOURCES) do if s.key == pickerSource then label = s.label end end
-    picker.sourceBtn:SetLabel(label)
-
-    -- The unit only means anything to the live scan; the other two sources are not
-    -- about a unit at all, and a control that does nothing is worse than no control.
-    picker.unitBtn:SetShown(pickerSource == "live")
-    picker.unitBtn:SetLabel("On: " .. NBA.UnitLabel(pickerUnit))
-
-    local entries = PickerEntries(picker.search:GetText())
-    local content = picker.list.content
-    picker.rows = picker.rows or {}
-
-    if pickerSource == "cdm" then
-        if #entries == 0 then
-            picker.note:SetText("|cffe0b040The Cooldown Manager has nothing tracked for this "
-                .. "spec.|r Turn it on in Blizzard's options and choose which buffs it "
-                .. "watches; everything it tracks becomes readable here during a fight.")
-        else
-            picker.note:SetText("Blizzard's own list for the spec you are in - not a guess. "
-                .. "Buffs are listed first. |cffe0b040A spell here only reads during a fight "
-                .. "while the Cooldown Manager is actually set to show it|r - the list is what "
-                .. "it knows, not what it is tracking, so check its settings for anything "
-                .. "marked in orange.")
-        end
-    elseif pickerSource == "live" then
-        if NBA.AurasAreSecret() then
-            picker.note:SetText("|cffe0b040In combat the game will not list what is on a unit.|r "
-                .. "Come out of combat for a live list, or use the Cooldown Manager source.")
-        else
-            picker.note:SetText("What is actually on the unit right now. This is the only way "
-                .. "to be certain of an id - but being readable here says nothing about "
-                .. "whether it will read in a raid, which is what the mark on the right is for.")
-        end
-    else
-        picker.note:SetText("Every aura this character has had on it, out of combat. "
-            .. "A convenience for finding something you cannot put up right now.")
     end
+end
 
+RefreshPicker = function(toTop)
+    if not (picker and picker:IsShown()) then return end
+    if not Has() then picker:Hide() return end
+    picker.sub:SetText("For the alert " .. Paint(C.gold, AlertName(A())))
+    for _, row in ipairs(picker.sources) do
+        row:Set({ title = row.label, sub = row.about, glyph = row.glyphName, selected = row.key == source })
+    end
+    local searching = (picker.search:GetText() or "") ~= ""
+    local entries, note, told = PickerEntries(picker.search:GetText() or "")
+    picker.entries = entries
+    picker.note:SetText(note)
+    picker.empty:SetShown(#entries == 0 and not told)
+    picker.empty:SetText(searching and "Nothing here matches that." or "Nothing here yet.")
+    picker.scroll.content:SetHeight(math.max(1, #entries * PICK_ROW))
+    if toTop then picker.scroll:Go(0, true) end
+    picker.scroll:UpdateBar()      -- which draws the rows
+    picker.ids:SetOn(NBA.db.tooltipIDs)
+end
+
+local function BuildPicker()
+    picker = Kit.Popup({ title = "Choose a spell", subtitle = " ", width = PICK_W, height = PICK_H, owner = window })
+    local body = picker.body
+
+    -- Where to look
+    picker.sources = {}
     local y = 0
-    for i, e in ipairs(entries) do
-        local row = picker.rows[i]
-        if not row then
-            row = CreateFrame("Button", nil, content)
-            row:SetHeight(26)
-            Backdrop(row, C.rowA, nil)
-
-            row.icon = row:CreateTexture(nil, "ARTWORK")
-            row.icon:SetSize(18, 18)
-            row.icon:SetPoint("LEFT", 6, 0)
-            row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-
-            row.name = Label(row, "", "GameFontHighlightSmall")
-            row.name:SetPoint("LEFT", row.icon, "RIGHT", 8, 0)
-
-            row.id = Label(row, "", "GameFontDisableSmall", C.faint)
-            row.id:SetPoint("RIGHT", -10, 0)
-            row.id:SetJustifyH("RIGHT")
-
-            row.status = Label(row, "", "GameFontDisableSmall", C.faint)
-            row.status:SetPoint("RIGHT", row.id, "LEFT", -12, 0)
-            row.status:SetJustifyH("RIGHT")
-
-            row:SetScript("OnEnter", function(self)
-                self.bgTex:SetColorTexture(unpack(C.rowB))
-            end)
-            row:SetScript("OnLeave", function(self)
-                self.bgTex:SetColorTexture(unpack(C.rowA))
-            end)
-            picker.rows[i] = row
-        end
-
+    local function Source(key, label, about, glyph, height)
+        local row = Kit.ListRow(body, { height = height })
+        row.key, row.label, row.about, row.glyphName, row.kitLabel = key, label, about, glyph, label
         row:SetPoint("TOPLEFT", 0, -y)
-        row:SetPoint("TOPRIGHT", 0, -y)
-        row.icon:SetTexture(e.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-        local tag = ""
-        if e.harmful  then tag = " |cff996666(debuff)|r"    end
-        if e.category then tag = " |cff666666" .. e.category .. "|r" end
-        row.name:SetText(e.name .. tag)
-        row.name:SetTextColor(unpack((e.rank or 0) == 0 and C.text or C.faint))
-        row.id:SetText(tostring(e.spellID))
-
-        local _, _, colour, short = StatusFor(e.spellID)
-        row.status:SetText(short)
-        row.status:SetTextColor(unpack(colour))
-
-        row:SetScript("OnClick", function() ChooseSpell(e.spellID) end)
-        row:Show()
-        y = y + 27
+        row:SetWidth(PICK_LEFT)
+        row.onClick = function(self)
+            source = self.key
+            RefreshPicker(true)
+        end
+        picker.sources[#picker.sources + 1] = row
+        y = y + height + 2
     end
-
-    for i = #entries + 1, #picker.rows do
-        picker.rows[i]:Hide()
+    Source("cdm", "Cooldown Manager", "This spec's own list", "star", 44)
+    local on = Kit.Text(body, "On a unit right now", 11, Kit.C.sub)
+    on:SetPoint("TOPLEFT", 12, -(y + 12))
+    y = y + 32
+    for _, u in ipairs(NBA.UNITS) do
+        Source(u.key, u.label, nil, u.key == "player" and "user" or u.key == "pet" and "users" or
+            u.key == "focus" and "eye" or "target", 32)
     end
+    y = y + 12
+    Source("seen", "Seen before", "What you have had", "clock", 44)
 
-    content:SetHeight(math.max(1, y))
-    picker.list:UpdateBar()
+    -- What is there
+    local left, width = PICK_LEFT + 18, PICK_W - 36 - PICK_LEFT - 18
+    picker.search = Kit.Field(body, { placeholder = "Search by name or id", icon = "search",
+                                      live = function() RefreshPicker(true) end })
+    picker.search:SetPoint("TOPLEFT", left, 0)
+    picker.search:SetWidth(width)
+    picker.note = Kit.Text(body, "", 11, Kit.C.sub)
+    picker.note:SetPoint("TOPLEFT", left + 2, -38)
+    picker.note:SetWidth(width - 4)
+    picker.note:SetSpacing(2)
+    picker.note:SetWordWrap(true)
+
+    local top, bottom = 76, 50
+    local scroll = Kit.Scroll(body, width - 14)
+    scroll:SetPoint("TOPLEFT", left, -top)
+    scroll:SetPoint("BOTTOMRIGHT", -14, bottom)
+    picker.scroll, picker.rows, picker.entries = scroll, {}, {}
+    -- Counted from the window's own size: the scroll area has not been laid out yet.
+    local view = PICK_H - 62 - 18 - top - bottom
+    for i = 1, math.ceil(view / PICK_ROW) + 1 do
+        local row = Kit.ListRow(scroll.content, { height = PICK_ROW - 2 })
+        row.onClick = function(self) ChooseSpell(self.spellID) end
+        picker.rows[i] = row
+    end
+    Kit.Fade(scroll, Kit.C.window)
+    local fade = scroll.onPlace
+    scroll.onPlace = function(...)
+        if fade then fade(...) end
+        DrawPickerRows()
+    end
+    picker.empty = Kit.Text(body, "", 12, Kit.C.faint)
+    picker.empty:SetPoint("TOP", scroll, "TOP", 0, -60)
+
+    -- By hand, for a buff you cannot put on yourself: a raid cooldown somebody else
+    -- presses has no other way in.
+    local line = body:CreateTexture(nil, "ARTWORK")
+    line:SetPoint("BOTTOMLEFT", 0, 40)
+    line:SetPoint("BOTTOMRIGHT", 0, 40)
+    line:SetHeight(1)
+    line:SetColorTexture(unpack(Kit.C.line))
+    local byId = Kit.Field(body, { placeholder = "Or type a spell id", numeric = true, maxLetters = 9 })
+    byId:SetPoint("BOTTOMLEFT")
+    byId:SetWidth(PICK_LEFT)
+    local problem = Kit.Text(body, "", 11, Kit.C.danger)
+    local function Use()
+        local id = tonumber(byId:GetText())
+        if not id then
+            problem:SetText("Type a number first.")
+        elseif not (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id)) then
+            problem:SetText("There is no spell " .. id .. ".")
+        else
+            ChooseSpell(id)
+        end
+    end
+    byId:HookScript("OnEnterPressed", Use)
+    byId:HookScript("OnTextChanged", function() problem:SetText("") end)
+    local use = Kit.Button(body, "Use it", 64, 28, Use)
+    use:SetPoint("LEFT", byId, "RIGHT", 8, 0)
+    problem:SetPoint("LEFT", use, "RIGHT", 10, 0)
+
+    -- Here as well as on the General page: this is where somebody finds out that spells
+    -- have ids, and which one they need.
+    picker.ids = Kit.Toggle(body, function()
+        NBA.db.tooltipIDs = not NBA.db.tooltipIDs
+        window:Changed()
+    end, 16)
+    picker.ids:SetPoint("BOTTOMRIGHT", 0, 6)
+    local words = Kit.Text(body, "Show ids on tooltips", 11.5, Kit.C.sub)
+    words:SetPoint("RIGHT", picker.ids, "LEFT", -8, 0)
+
+    picker:HookScript("OnShow", function()
+        picker.search:SetText("")
+        byId:SetText("")
+        RefreshPicker(true)
+    end)
 end
 
 ShowPicker = function()
-    if not picker then return end
+    SettleTyping()
+    if not picker then BuildPicker() end
     picker:Show()
-    RefreshPicker()
+    picker:Raise()
 end
 
 --------------------------------------------------------------------------------
--- Panels
+-- Alert page
 --------------------------------------------------------------------------------
 
-local TABS = {
-    { key = "alert", label = "Alert" },
-    { key = "look",  label = "Look"  },
-    { key = "sound", label = "Sound" },
-    { key = "place", label = "Place" },
+-- With no alerts the page about them has one thing to say.
+local function EmptyCard(page)
+    local card = page:Card(nil, function() return not Has() end)
+    card:Button({ label = "Nothing to set up yet", desc = "One alert is one buff or proc you want to be told about.",
+                  button = "New alert", icon = "plus", kind = "primary", func = NewAlert })
+end
+
+local function SpellRow(card)
+    local spell = CreateFrame("Button")
+    local icon = spell:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(38, 38)
+    icon:SetPoint("LEFT")
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    local choose = Kit.Button(spell, "Choose a spell", 124, 28, ShowPicker, "primary")
+    local change = Kit.Button(spell, "Change", 76, 28, ShowPicker)
+    choose:SetPoint("RIGHT")
+    change:SetPoint("RIGHT")
+    local name = Kit.Text(spell, "", 14)
+    name:SetWordWrap(false)
+    local sub = Kit.Text(spell, "", 11, Kit.C.sub)
+    sub:SetWordWrap(false)
+    spell:SetScript("OnClick", ShowPicker)
+    spell:SetScript("OnEnter", function() name:SetTextColor(1, 1, 1) end)
+    spell:SetScript("OnLeave", function() name:SetTextColor(unpack(Kit.C.text)) end)
+    spell.Refresh = function()
+        local a = A()
+        local there = a.spellID ~= nil
+        icon:SetTexture(NBA.AlertIcon(a))
+        choose:SetShown(not there)
+        change:SetShown(there)
+        name:SetText(there and SpellName(a.spellID) or "No spell yet")
+        if there then
+            local color, short = StatusFor(a.spellID)
+            sub:SetText("id " .. a.spellID .. "   " .. Paint(color, short))
+        else
+            sub:SetText("Pick the buff to watch")
+        end
+        name:SetPoint("LEFT", 50, 8)
+        name:SetPoint("RIGHT", there and change or choose, "LEFT", -8, 8)
+        sub:SetPoint("LEFT", 50, -10)
+        sub:SetPoint("RIGHT", there and change or choose, "LEFT", -8, -10)
+    end
+    return card:Custom(spell, 40)
+end
+
+local function BuildAlertPage()
+    local page = window:Page({ key = "alert", label = "Alert", icon = "bell" })
+    EmptyCard(page)
+
+    local card = AlertCard(page, "What to watch")
+    SpellRow(card)
+    card:Segment(Alert("unit", { label = "Watch it on", options = NBA.UNITS }))
+    card:Note("In a fight the game only answers about others for some spells: raid buffs, healer HoTs and "
+        .. "what the Cooldown Manager tracks on your target.",
+        function() return A().unit ~= "player" end)
+    Info(card:Switch(Alert("mineOnly", { label = "Only when I caused it",
+        desc = "Ignores the same buff from somebody else." })),
+        "Whether the game will say who cast it in combat depends on the spell. When it will not, the alert "
+        .. "stays quiet rather than guessing.")
+    FieldRow(card, 84, {
+        label = "Stacks needed", desc = "With fewer than this, the buff counts as not being up.",
+        placeholder = "Any", numeric = true, maxLetters = 4,
+        get = function() return (A().minStacks or 0) > 0 and tostring(A().minStacks) or "" end,
+        set = function(text) A().minStacks = math.max(0, math.floor(tonumber(text) or 0)) end,
+    })
+    -- The predictable case, called out rather than left to be discovered in a fight: a
+    -- spell reached only through the Cooldown Manager gives us an aura to point at but
+    -- nothing readable about it, so a number on one can never be met in combat.
+    card:Note(WARN .. "This buff's stacks cannot be read during a fight,|r so with a number here the alert stays "
+        .. "quiet in combat. Clear it and the alert fires. It can still show the count.",
+        function() return (A().minStacks or 0) > 1 and NBA.SpellIsReadable(A().spellID) == false end)
+    card:Note("Not every buff lets its stacks be read. With it up, |cff8cd2ff/nba stacks|r tells you.",
+        function() return (A().minStacks or 0) > 1 and NBA.SpellIsReadable(A().spellID) ~= false end)
+
+    card = AlertCard(page, "When it fires")
+    card:Segment(Alert("trigger", { label = "Fire", below = true, options = NBA.TRIGGERS }))
+    card:Segment(Alert("mode", { label = "Then", below = true, options = NBA.MODES, show = Gains }))
+    card:Note("It stays up until the buff is back.", function() return A().trigger == "missing" end)
+    card:Note("It always flashes. The buff is gone, so there is nothing left to stay up for.",
+        function() return A().trigger == "loss" end)
+    Info(card:Switch(Alert("refire", { label = "Fire again when it changes", show = Gains,
+        desc = "For a buff that changes without ever dropping off." })),
+        "Some buffs have their stacks spent and refilled without going away, like Collapsing Star through "
+        .. "Metamorphosis. An alert waiting for one to come back would wait forever; this fires on any change.")
+    card:Slider(Alert("rearm", { label = "Quiet time", min = 0, max = 3, step = 0.1, format = "%.1f s",
+        desc = "Stops a proc that keeps refreshing from strobing." }))
+
+    card = AlertCard(page, "Coming and going")
+    card:Slider(Alert("hold", { label = "Stay for", min = 0.2, max = 6, step = 0.1, format = "%.1f s",
+        show = function() return A().trigger == "loss" or (Gains() and A().mode == "flash") end }))
+    card:Slider(Alert("fadeIn", { label = "Fade in", min = 0, max = 1, step = 0.05, format = "%.2f s" }))
+    card:Slider(Alert("fadeOut", { label = "Fade out", min = 0.05, max = 2, step = 0.05, format = "%.2f s" }))
+    card:Switch(Alert("pop", { label = "Pop as it appears", desc = "Starts a little too big, to catch your eye." }))
+
+    card = AlertCard(page, "In your list")
+    FieldRow(card, 200, {
+        label = "Name", placeholder = "Alert",
+        get = function() return A().name or "" end,
+        set = function(text) A().name = text ~= "" and text or "Alert" end,
+    })
+    card:Dropdown(Pick(Alert("specID", { label = "Spec", width = 200,
+        desc = "Pinned to one, it only fires there." }), function()
+        local here, pin = NBA.CurrentSpecID(), A().specID or 0
+        local out = { { key = 0, label = "Any spec" } }
+        local function Add(id)
+            local name, icon = NBA.SpecInfo(id)
+            out[#out + 1] = { key = id, label = name, icon = icon }
+        end
+        -- No spec yet: a character too low for one, or no talent points spent.
+        if here ~= 0 then Add(here) end
+        -- An alert pinned to a spec you are not in still has to show its own pin.
+        if pin ~= 0 and pin ~= here then Add(pin) end
+        return out
+    end))
+end
+
+--------------------------------------------------------------------------------
+-- Look page
+--------------------------------------------------------------------------------
+
+-- Where the words go, as four small pictures.
+local TILE_H, TILE_GAP = 72, 8
+local SIDES = {
+    below = { "Below", 0, -13, 0, 9 }, above = { "Above", 0, 13, 0, -7 },
+    right = { "Right", 15, 0, -13, 0 }, left = { "Left", -15, 0, 13, 0 },
 }
 
-local function Selected() return A() end
-local function Always() return true end
-
-local function BuildAlertPanel(parent)
-    local left  = NewColumn(parent, 0, COL_W)
-    local right = NewColumn(parent, COL_W + COL_GAP, COL_W)
-
-    --------------------------------------------------------------------- left
-    left:Header("The spell", Always)
-
-    -- The spell row is a button rather than a label, because the whole point of the
-    -- picker is that it is one click away from wherever you notice the spell is wrong.
-    local spellRow = CreateFrame("Button", nil, parent)
-    spellRow:SetHeight(40)
-    Backdrop(spellRow, C.input, 1)
-
-    local sIcon = spellRow:CreateTexture(nil, "ARTWORK")
-    sIcon:SetSize(28, 28)
-    sIcon:SetPoint("LEFT", 6, 0)
-    sIcon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-
-    -- Bounded on the right and not wrapping: the status line under the name is a
-    -- whole sentence's worth of text in a 40px row, and left unbounded it ran out of
-    -- the row and across the column beside it.
-    local sName = Label(spellRow, "", "GameFontHighlightSmall")
-    sName:SetPoint("TOPLEFT", sIcon, "TOPRIGHT", 8, -1)
-    sName:SetPoint("RIGHT", spellRow, "RIGHT", -8, 0)
-    sName:SetWordWrap(false)
-
-    local sSub = Label(spellRow, "", "GameFontDisableSmall", C.faint)
-    sSub:SetPoint("BOTTOMLEFT", sIcon, "BOTTOMRIGHT", 8, 1)
-    sSub:SetPoint("RIGHT", spellRow, "RIGHT", -8, 0)
-    sSub:SetWordWrap(false)
-
-    spellRow:SetScript("OnClick", ShowPicker)
-    spellRow:SetScript("OnEnter", function(self) self.bgTex:SetColorTexture(unpack(C.btnHi)) end)
-    spellRow:SetScript("OnLeave", function(self) self.bgTex:SetColorTexture(unpack(C.input)) end)
-    spellRow.Refresh = function()
-        local a = A()
-        if not a then return end
-        sIcon:SetTexture(NBA.AlertIcon(a))
-        if a.spellID then
-            sName:SetText((C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(a.spellID))
-                          or ("spell " .. a.spellID))
-            local _, _, colour, short = StatusFor(a.spellID)
-            sSub:SetText(("%d  -  %s"):format(a.spellID, short))
-            sSub:SetTextColor(unpack(colour))
-        else
-            sName:SetText("Click to choose a spell")
-            sSub:SetText("nothing is being watched yet")
-            sSub:SetTextColor(unpack(C.faint))
-        end
+local function LayoutTile(holder, option, width)
+    local label, tx, ty, ix, iy = unpack(SIDES[option.key])
+    local tile = CreateFrame("Button", nil, holder)
+    tile.kitLabel = option.label
+    tile:SetSize(width, TILE_H)
+    local box = Kit.Panel(tile, 8, Kit.C.well, Kit.C.cardRim)
+    local icon = tile:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(20, 20)
+    icon:SetPoint("CENTER", ix, iy + 11)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    local words = Kit.Text(tile, "Abc", 10)
+    words:SetPoint("CENTER", tx, ty + 11)
+    local name = Kit.Text(tile, label, 11, Kit.C.sub)
+    name:SetPoint("BOTTOM", 0, 7)
+    local function Dress()
+        box:SetRim(unpack(tile.chosen and C.accent or tile.over and Kit.C.hover or Kit.C.cardRim))
+        name:SetTextColor(unpack((tile.chosen or tile.over) and Kit.C.text or Kit.C.sub))
     end
-    sink[#sink + 1] = spellRow
-    left:Add(spellRow, 44, Always)
-
-    -- The sentence under the row is the honest part of this addon. It says what will
-    -- happen on a pull, in words, rather than leaving the player to discover it.
-    local why = Label(parent, "", "GameFontDisableSmall", C.faint)
-    why:SetWordWrap(true)
-    why.Refresh = function()
+    tile:SetScript("OnClick", function()
+        A().layout = option.key
+        window:Changed()
+    end)
+    tile:SetScript("OnEnter", function(self) self.over = true; Dress() end)
+    tile:SetScript("OnLeave", function(self) self.over = false; Dress() end)
+    function tile.Refresh()
         local a = A()
-        if not a then return end
-        local _, text = StatusFor(a.spellID)
-        why:SetText(text or "")
+        tile.chosen = a.layout == option.key
+        icon:SetTexture(NBA.AlertIcon(a))
+        words:SetTextColor(a.color[1], a.color[2], a.color[3])
+        Dress()
     end
-    sink[#sink + 1] = why
-    left:Add(why, 42, Always)
+    return tile
+end
 
-    left:Add(Choice(parent, "Watch", NBA.UNITS,
-        function() return A() and A().unit or "player" end,
-        function(v) A().unit = v end), ROW_H, Selected)
+local function BuildLookPage()
+    local page = window:Page({ key = "look", label = "Look", icon = "eye" })
+    EmptyCard(page)
 
-    -- Shown only when it applies, because it is a caveat rather than a rule and
-    -- nobody watching their own procs needs to read it.
-    left:Hint("Watching someone other than yourself works, but it is thinner than it "
-              .. "looks. Out of combat it always works. In a fight the game only answers "
-              .. "about another unit for spells it has declassified - raid buffs and "
-              .. "healer HoTs, mostly - and for whatever the Cooldown Manager is tracking "
-              .. "on your target. Your own buffs are the case this is best at.",
-        function() local a = A() return a and a.unit ~= "player" end)
-
-    left:Add(Check(parent, "Only when I caused it",
-        function() return A() and A().mineOnly end,
-        function(v) A().mineOnly = v end,
-        "Ignores the same buff when it came from somebody else. Whether the game will "
-        .. "answer this in combat depends on the spell, and it stands down rather than "
-        .. "guessing when it cannot."), ROW_H, Selected)
-
-    -- Typed rather than dragged. Stack caps run to fifty and beyond, and any slider
-    -- wide enough for those is one where the useful low numbers are a few pixels
-    -- apart - so the control that fits every buff is a box.
-    left:Add(Label(parent, "Only at this many stacks", "GameFontNormalSmall"), 18, Selected)
-
-    local stackBox = EditBox(parent, 22, function(text)
-        local a = A()
-        if not a then return end
-        a.minStacks = math.max(0, math.floor(tonumber(text) or 0))
-        Apply()
-        NBA.RefreshOptions()
-    end, "0 for any number")
-    stackBox.Refresh = function()
-        local a = A()
-        if a and not stackBox:HasFocus() then
-            stackBox:SetText((a.minStacks or 0) > 0 and tostring(a.minStacks) or "")
-        end
+    local card = AlertCard(page, "What to draw")
+    card:Segment(Alert("show", { label = "Show", below = true, options = NBA.SHOW_MODES }))
+    local holder, tiles = CreateFrame("Frame"), {}
+    local tileW = (page.width - 32 - TILE_GAP * (#NBA.LAYOUTS - 1)) / #NBA.LAYOUTS
+    for i, option in ipairs(NBA.LAYOUTS) do
+        tiles[i] = LayoutTile(holder, option, tileW)
+        tiles[i]:SetPoint("TOPLEFT", (i - 1) * (tileW + TILE_GAP), 0)
     end
-    CommitOnBlur(stackBox)
-    sink[#sink + 1] = stackBox
-    left:Add(stackBox, 26, Selected)
+    holder.Refresh = function() for _, t in ipairs(tiles) do t.Refresh() end end
+    card:Custom(holder, TILE_H, { label = "Where the text goes", show = ShowsBoth })
+    card:Slider(Alert("gap", { label = "Space between", min = 0, max = 30, step = 1, show = ShowsBoth }))
 
-    left:Hint("Zero for any number. Set it to the count you actually care about and the "
-              .. "alert treats anything below that as the buff not being up at all - so it "
-              .. "fires when the buff reaches the number, and drops when it falls back "
-              .. "under.",
-        function() local a = A() return a and (a.minStacks or 0) > 1 end)
-
-    -- The specific, predictable case, called out rather than left to be discovered in
-    -- a fight: a spell reached only through the Cooldown Manager gives us an aura to
-    -- point at but nothing readable about it, so a threshold on one can never be met
-    -- in combat and the alert correctly - and invisibly - stays quiet.
-    left:Hint("|cffe0b040This buff's stack count cannot be read during a fight.|r The game "
-              .. "will say the buff is up, through the Cooldown Manager, but not how many "
-              .. "stacks it has - so with a number set here the alert stays quiet in combat "
-              .. "rather than guessing. Clear this box and it will fire; the count can still "
-              .. "be shown on the alert itself, because showing one does not require reading "
-              .. "it.",
-        function()
-            local a = A()
-            return a and (a.minStacks or 0) > 1 and NBA.SpellIsReadable(a.spellID) == false
-        end)
-
-    left:Hint("Whether the game will tell us a stack count depends on the spell, and it is "
-              .. "not the same question as whether it will tell us the buff is up. Use "
-              .. "|cff6fc2ff/nba stacks|r with the buff on you to find out - if it cannot be "
-              .. "read, the alert stays quiet rather than guessing.",
-        function()
-            local a = A()
-            return a and (a.minStacks or 0) > 1 and NBA.SpellIsReadable(a.spellID) ~= false
-        end)
-
-    left:Add(Choice(parent, "Spec",
-        function()
-            local here = NBA.CurrentSpecID()
-            local list = { { key = 0, label = "Any spec" } }
-            -- No spec yet: a character too low for one, or no talent points spent.
-            if here ~= 0 then list[2] = { key = here, label = NBA.SpecName(here) } end
-            -- An alert pinned to a spec you are not currently in still has to show its
-            -- own pin, or the button would read as the raw spec id and cycling would
-            -- silently move the alert to whichever spec you happened to be sitting in.
-            local a = A()
-            if a and a.specID and a.specID ~= 0 and a.specID ~= here then
-                table.insert(list, 2, { key = a.specID, label = NBA.SpecName(a.specID) })
+    card = AlertCard(page, "Text", ShowsText)
+    card:Input({
+        label = "Words", placeholder = "The spell's name",
+        get = function() return A().text or "" end,
+        set = function(text) A().text = text end,
+    })
+    card:Dropdown(Alert("font", { label = "Font",
+        text = function() return A().font end,
+        font = function() return NBA.FontPath(A().font) end,
+        items = function()
+            local out = {}
+            for _, e in ipairs(NBA.FontList()) do
+                out[#out + 1] = { text = e.name, font = e.path, checked = e.name == A().font, func = function()
+                    A().font = e.name
+                    window:Changed()
+                end }
             end
-            return list
+            return out
         end,
-        function() return A() and A().specID or 0 end,
-        function(v) A().specID = v end), ROW_H, Selected)
+    }))
+    card:Slider(Alert("fontSize", { label = "Size", min = 8, max = 72, step = 1 }))
+    card:Segment(Alert("fontOutline", { label = "Outline", options = NBA.OUTLINES }))
+    card:Color(Alert("color", { label = "Colour" }))
+    card:Switch(Alert("shadow", { label = "Drop shadow" }))
+    card:Switch(Alert("uppercase", { label = "All capitals" }))
 
-    left:Hint("Alerts belong to this character. Pinning one to a spec keeps a "
-              .. "Retribution proc off your Holy bars without deleting it.", Selected)
+    card = AlertCard(page, "Icon", ShowsIcon)
+    card:Slider(Alert("iconSize", { label = "Size", min = 16, max = 128, step = 1 }))
+    card:Switch(Alert("zoom", { label = "Trim the edge", desc = "Cuts off the dull rim every game icon has." }))
+    card:Switch(Alert("border", { label = "Dark outline" }))
+    -- The sweep and the count are both values this addon is never allowed to read, handed
+    -- straight to a widget that is. That is why they keep working inside an encounter.
+    Info(card:Switch(Alert("swipe", { label = "Countdown sweep",
+        desc = "Darkens the icon as the buff runs out. For alerts that stay up." })),
+        "Only as good as what the game will show. On a buff it will not talk about, the alert still fires, "
+        .. "just without the sweep.")
 
-    left:Header("Name", Always)
-    local nameBox = EditBox(parent, 22, function(text)
-        local a = A()
-        if not a then return end
-        a.name = (text ~= "" and text) or "Alert"
-        RebuildAlertList()
-    end, "what to call it in the list")
-    nameBox.Refresh = function()
-        local a = A()
-        if a and not nameBox:HasFocus() then nameBox:SetText(a.name or "") end
-    end
-    CommitOnBlur(nameBox)
-    sink[#sink + 1] = nameBox
-    left:Add(nameBox, 26, Selected)
+    card = AlertCard(page, "The whole alert")
+    Info(card:Switch(Alert("showStacks", { label = "Stack count", desc = "Shown from two stacks up." })),
+        "Only as good as what the game will show. On a buff it will not talk about, the alert still fires, "
+        .. "just without the count.")
+    card:Slider(Alert("alpha", { label = "Opacity", min = 0.1, max = 1, step = 0.05, percent = true }))
+    card:Slider(Alert("scale", { label = "Scale", min = 0.3, max = 3, step = 0.05, percent = true }))
 
-    -------------------------------------------------------------------- right
-    right:Header("When it fires", Always)
-
-    right:Add(Choice(parent, "Fire", NBA.TRIGGERS,
-        function() return A() and A().trigger or "gain" end,
-        function(v) A().trigger = v end), ROW_H, Selected)
-
-    right:Add(Choice(parent, "Then", NBA.MODES,
-        function() return A() and A().mode or "flash" end,
-        function(v) A().mode = v end), ROW_H,
-        function() local a = A() return a and a.trigger == "gain" end)
-
-    right:Hint("A missing-buff alert always holds - there is nothing for it to flash at.",
-        function() local a = A() return a and a.trigger == "missing" end)
-
-    right:Hint("A drop-off alert always flashes. The buff is gone, so there is nothing "
-               .. "left to hold on screen.",
-        function() local a = A() return a and a.trigger == "loss" end)
-
-    right:Add(Check(parent, "Fire again when it changes",
-        function() return A() and A().refire end,
-        function(v) A().refire = v end,
-        "For a buff that never actually drops off - one you spend stacks of without "
-        .. "spending all of them. There is no gain to fire on, because it never left, "
-        .. "so this fires on the game telling us the aura changed at all. Use the rearm "
-        .. "delay below to stop one that ticks from strobing."),
-        ROW_H, function() local a = A() return a and a.trigger == "gain" end)
-
-    right:Hint("Collapsing Star through meta is the case: stacks go down and back up, "
-               .. "the buff itself never disappears, and an alert waiting for it to come "
-               .. "back waits forever.",
-        function() local a = A() return a and a.trigger == "gain" and a.refire end)
-
-    right:Add(Slider(parent, "Hold for", 0.2, 6, 0.1,
-        function() return A() and A().hold or 1.2 end,
-        function(v) A().hold = v end, "%.1fs"), 40,
-        function()
-            local a = A()
-            return a and (a.trigger == "loss" or (a.trigger == "gain" and a.mode == "flash"))
-        end)
-
-    right:Add(Slider(parent, "Fade in", 0, 1, 0.05,
-        function() return A() and A().fadeIn or 0.15 end,
-        function(v) A().fadeIn = v end, "%.2fs"), 40, Selected)
-
-    right:Add(Slider(parent, "Fade out", 0.05, 2, 0.05,
-        function() return A() and A().fadeOut or 0.45 end,
-        function(v) A().fadeOut = v end, "%.2fs"), 40, Selected)
-
-    right:Add(Check(parent, "Pop as it appears",
-        function() return A() and A().pop end,
-        function(v) A().pop = v end,
-        "Overshoots the size briefly so the alert catches your eye without moving."),
-        ROW_H, Selected)
-
-    right:Add(Slider(parent, "Do not fire again for", 0, 3, 0.1,
-        function() return A() and A().rearm or 0.4 end,
-        function(v) A().rearm = v end, "%.1fs"), 40, Selected)
-
-    right:Hint("Some procs refresh themselves several times a second. This stops one "
-               .. "from strobing.", Selected)
-
-    return { left, right }
+    card = AlertCard(page, "Share this look")
+    card:Button({
+        label = "Copy to every other alert",
+        desc = "Look, timing and sound. Not the spell, words or place.",
+        button = "Copy", icon = "copy",
+        grey = function() return #NBA.db.order < 2 end,
+        func = function()
+            local from, n = A(), 0
+            for id, a in pairs(NBA.db.alerts) do
+                if id ~= selectedID then
+                    NBA.CopyAlertLook(from, a)
+                    n = n + 1
+                end
+            end
+            window:Changed()
+            NBA.Print(("copied that look onto %d other alert%s."):format(n, n == 1 and "" or "s"))
+        end,
+    })
 end
 
 --------------------------------------------------------------------------------
--- Sound tab
+-- Sound page
 --
--- Everything you can hear, in one place. The per-alert choices and the settings that
--- apply to all of them were split across two other tabs, which meant setting up one
--- alert's voice took a trip to a tab about where things sit on screen.
---
--- Laid out as one wide column rather than two, because the controls here are text
--- boxes: a path or a sentence in a 274 pixel box with a scroll bar down the side of it
--- is a box you cannot read what you typed into.
+-- Everything you can hear, in one place: the alert's own sound and words, and the voice
+-- they all share, because setting up one alert's speech needs both.
 --------------------------------------------------------------------------------
 
-local function BuildSoundPanel(parent)
-    local wide = NewColumn(parent, 0, CONTENT_W - 16)
+-- The last file that would not play, so its box can say so.
+local silentFile
 
-    wide:Header("A sound for this alert", Always)
+local function Hear(value)
+    if not value or value == "" then return end
+    silentFile = NBA.PlayAlertSound(value, A().soundChan) == false and value or nil
+    NBA.RefreshOptions()
+end
 
-    local soundBox = EditBox(parent, 22, function(text, quiet)
-        local a = A()
-        if not a then return end
-        a.sound = text or ""
-        if a.sound ~= "" and not quiet then
-            local played = NBA.PlayAlertSound(a.sound, a.soundChan)
-            if played == false then
-                NBA.Print("that sound file did not play - check the path.")
-            end
-        end
-    end, "a LibSharedMedia name, or a path to your own file")
-    soundBox.Refresh = function()
-        local a = A()
-        if a and not soundBox:HasFocus() then soundBox:SetText(a.sound or "") end
+local function Say(text, voiceID)
+    local said, why = NBA.Speak(text, voiceID)
+    if said == false then
+        NBA.Print("nothing was said - " .. tostring(why) .. ". Run |cff6fc2ff/nba tts|r for the whole picture.")
     end
-    CommitOnBlur(soundBox)
-    sink[#sink + 1] = soundBox
-    wide:Add(soundBox, 26, Selected)
+end
 
-    wide:Add(MediaButton(parent, "Pick a sound",
-        function()
-            local a = A()
-            return (a and a.sound ~= "" and a.sound) or nil
+-- Whether a sound is one from the list rather than a file of the player's own. Looked up
+-- once per value: it walks every sound LibSharedMedia knows, and this is asked on every
+-- step of a slider.
+local listedValue, listed
+local function IsListed(value)
+    if value ~= listedValue then
+        listedValue, listed = value, false
+        for _, e in ipairs(NBA.SoundList()) do if e.name == value then listed = true break end end
+    end
+    return listed
+end
+
+local function OwnFile()
+    local sound = A().sound or ""
+    return sound ~= "" and not IsListed(sound) and sound or ""
+end
+
+local function BuildSoundPage()
+    local page = window:Page({ key = "sound", label = "Sound", icon = "sound" })
+    EmptyCard(page)
+
+    local card = AlertCard(page, "Sound")
+    card:Dropdown(Alert("sound", { label = "Play",
+        text = function()
+            return A().sound == "" and "No sound" or OwnFile() ~= "" and "Your own file" or A().sound
         end,
-        function(btn)
-            ToggleSoundPicker(btn, function(name)
+        items = function()
+            local function Choose(name)
                 A().sound = name
-                if name ~= "" then NBA.PlayAlertSound(name, A().soundChan) end
-                NBA.RefreshOptions()
-            end)
-        end), ROW_H, Selected)
+                window:Changed()
+                Hear(name)
+            end
+            local out = { { text = "No sound", checked = A().sound == "", func = function() Choose("") end } }
+            local sounds = NBA.SoundList()
+            for _, e in ipairs(sounds) do
+                out[#out + 1] = { text = e.name, checked = e.name == A().sound, func = function() Choose(e.name) end,
+                                  aside = { icon = "play", tip = "Hear it", func = function() Hear(e.name) end } }
+            end
+            if #sounds == 0 then out[2] = { text = "LibSharedMedia is not loaded", disabled = true } end
+            return out
+        end,
+    }))
+    local own = card:Input({
+        label = "Or a file of your own", placeholder = "Interface\\AddOns\\MySounds\\ding.ogg",
+        get = OwnFile,
+        set = function(text)
+            silentFile = nil
+            A().sound = text
+        end,
+        status = function()
+            if silentFile and silentFile == A().sound then return "That did not play. Check the path.", true end
+            return "Press Enter to hear it."
+        end,
+    })
+    -- Clicking away only keeps what was typed; Enter plays it too.
+    own.box:HookScript("OnEnterPressed", function() Hear(A().sound) end)
 
-    wide:Hint("The game cannot list its own sound files, so the list is whatever "
-              .. "LibSharedMedia knows about. Anything else is a path you type, and a path "
-              .. "can only be checked by playing it - press Enter and you will hear it, or "
-              .. "be told it did not play.", Selected)
-
-    wide:Header("Speech for this alert", Always)
-
-    wide:Add(Check(parent, "Say it out loud",
-        function() return A() and A().speak end,
-        function(v) A().speak = v end,
-        "Reads the alert out through the game's own text to speech. A spoken word does "
-        .. "not have to be learned the way a sound effect does, and it carries when the "
-        .. "alert is somewhere you are not looking."), ROW_H, Selected)
-
-    local speakBox = EditBox(parent, 22, function(text, quiet)
-        local a = A()
-        if not a then return end
-        a.speakText = text or ""
-        if quiet then return end
-        local said, why = NBA.Speak(NBA.SpokenText(a))
-        if said == false then
-            NBA.Print("nothing was said - " .. tostring(why)
-                      .. ". Run |cff6fc2ff/nba tts|r for the whole picture.")
-        end
-    end, "leave empty to say whatever the alert itself says")
-    speakBox.Refresh = function()
-        local a = A()
-        if a and not speakBox:HasFocus() then speakBox:SetText(a.speakText or "") end
-    end
-    CommitOnBlur(speakBox)
-    sink[#sink + 1] = speakBox
-    wide:Add(speakBox, 26, function() local a = A() return a and a.speak end)
-
-    wide:Hint("Press Enter to hear it. Worth saying something short and unlike your other "
-              .. "alerts - the point is knowing which one fired without looking.",
-        function() local a = A() return a and a.speak end)
-
+    card = AlertCard(page, "Speech")
+    card:Switch(Alert("speak", { label = "Say it out loud",
+        desc = "You know which alert it was without looking." }))
+    local function Speaks() return A().speak end
+    local words = card:Input({
+        label = "What to say", placeholder = "What the alert says", show = Speaks,
+        get = function() return A().speakText or "" end,
+        set = function(text) A().speakText = text end,
+        status = function() return "Short and unlike your other alerts works best. Press Enter to hear it." end,
+    })
+    words.box:HookScript("OnEnterPressed", function() Say(NBA.SpokenText(A())) end)
     -- The one thing that makes speech silently useless, said where it is switched on.
     -- Speech goes out through voice chat, so being deafened or having that volume at
     -- zero silences it while every reading the addon can take says it worked.
-    local blockedNote = Label(parent, "", "GameFontDisableSmall", C.warn)
-    blockedNote:SetWordWrap(true)
-    blockedNote.Refresh = function()
-        local why = NBA.SpeechBlocked()
-        blockedNote:SetText(why
-            and ("|cffe0b040Nothing will be heard: " .. why .. ".|r  Speech is sent through "
-                 .. "voice chat, so its output volume in the game's Voice Chat settings is "
-                 .. "what governs it - not the volume above, and not the game's own text to "
-                 .. "speech settings.")
-            or "")
-    end
-    sink[#sink + 1] = blockedNote
-    wide:Add(blockedNote, 16, function()
-        local a = A()
-        return a and a.speak and NBA.SpeechBlocked() ~= nil
-    end)
+    card:Note(function()
+        return WARN .. "Nothing will be heard: " .. (NBA.SpeechBlocked() or "") .. ".|r See the "
+            .. "output volume in the game's Voice Chat settings."
+    end, function() return A().speak and NBA.SpeechBlocked() ~= nil end)
 
-    wide:Header("The voice, for every alert", Always)
-
-    wide:Add(MediaButton(parent, "Voice",
-        function()
-            local db = NBA.db
-            return db and NBA.TtsVoiceName(db.ttsVoice) or "the first one"
+    card = page:Card("The voice, for every alert")
+    card:Dropdown({ label = "Voice",
+        -- Until one is chosen it is whichever the game lists first.
+        text = function()
+            local first = NBA.TtsVoices()[1]
+            return NBA.TtsVoiceName(NBA.db.ttsVoice) or (first and first.name) or "None installed"
         end,
-        function(btn)
-            ToggleVoicePicker(btn, function(voiceID)
-                NBA.db.ttsVoice = voiceID
-                NBA.Speak(NBA.TtsVoiceName(voiceID) or "This is the voice")
-                NBA.RefreshOptions()
-            end)
-        end), ROW_H, Always)
-
-    wide:Add(Slider(parent, "Speed", -10, 10, 1,
-        function() return NBA.db and NBA.db.ttsRate or 0 end,
-        function(v) NBA.db.ttsRate = v end, "%.0f"), 40, Always)
-
-    wide:Add(Slider(parent, "Volume", 0, 100, 5,
-        function() return NBA.db and NBA.db.ttsVolume or 100 end,
-        function(v) NBA.db.ttsVolume = v end, "%.0f"), 40, Always)
-
-    local sayBtn = Button(parent, "Say something", 150, 22, function()
-        local said, why = NBA.Speak("Text to speech is working")
-        if said == false then
-            NBA.Print("nothing was said - " .. tostring(why)
-                      .. ". Run |cff6fc2ff/nba tts|r for the whole picture.")
-        end
-    end)
-    wide:Add(sayBtn, 26, Always)
-
-    wide:Hint("One voice for every alert; the words are set per alert above. Speech is "
-              .. "played through the voice chat output, so its volume in the game's Voice "
-              .. "Chat settings governs it as well as the slider here. If nothing is "
-              .. "heard, |cff6fc2ff/nba tts|r says why.", Always)
-
-    return { wide }
-end
-
-local function BuildLookPanel(parent)
-    local left  = NewColumn(parent, 0, COL_W)
-    local right = NewColumn(parent, COL_W + COL_GAP, COL_W)
-
-    local function ShowsText()
-        local a = A()
-        return a and (a.show == "text" or a.show == "both")
-    end
-    local function ShowsIcon()
-        local a = A()
-        return a and (a.show == "icon" or a.show == "both")
-    end
-    local function ShowsBoth()
-        local a = A()
-        return a and a.show == "both"
-    end
-
-    --------------------------------------------------------------------- left
-    left:Header("What to draw", Always)
-
-    left:Add(Choice(parent, "Show", NBA.SHOW_MODES,
-        function() return A() and A().show or "both" end,
-        function(v) A().show = v end), ROW_H, Selected)
-
-    left:Add(Choice(parent, "Arrange", NBA.LAYOUTS,
-        function() return A() and A().layout or "below" end,
-        function(v) A().layout = v end), ROW_H, ShowsBoth)
-
-    left:Add(Slider(parent, "Space between them", 0, 30, 1,
-        function() return A() and A().gap or 4 end,
-        function(v) A().gap = v end, "%.0f"), 40, ShowsBoth)
-
-    left:Header("Text", ShowsText)
-
-    local textBox = EditBox(parent, 22, function(text)
-        local a = A()
-        if not a then return end
-        a.text = text or ""
-        Apply()
-    end, "leave empty to use the spell's name")
-    textBox.Refresh = function()
-        local a = A()
-        if a and not textBox:HasFocus() then textBox:SetText(a.text or "") end
-    end
-    CommitOnBlur(textBox)
-    sink[#sink + 1] = textBox
-    left:Add(textBox, 26, ShowsText)
-
-    left:Add(MediaButton(parent, "Font",
-        function() return A() and A().font end,
-        function(btn)
-            ToggleFontPicker(btn, function(name)
-                A().font = name
-                Apply()
-                NBA.RefreshOptions()
-            end)
-        end), ROW_H, ShowsText)
-
-    left:Add(Slider(parent, "Size", 8, 72, 1,
-        function() return A() and A().fontSize or 26 end,
-        function(v) A().fontSize = v end, "%.0f"), 40, ShowsText)
-
-    left:Add(Choice(parent, "Outline", NBA.OUTLINES,
-        function() return A() and A().fontOutline end,
-        function(v) A().fontOutline = v end), ROW_H, ShowsText)
-
-    left:Add(Swatch(parent, "Colour",
-        function() return A() and A().color end, false), ROW_H, ShowsText)
-
-    left:Add(Check(parent, "Drop shadow",
-        function() return A() and A().shadow end,
-        function(v) A().shadow = v end), ROW_H, ShowsText)
-
-    left:Add(Check(parent, "UPPERCASE",
-        function() return A() and A().uppercase end,
-        function(v) A().uppercase = v end), ROW_H, ShowsText)
-
-    -------------------------------------------------------------------- right
-    right:Header("Icon", ShowsIcon)
-
-    right:Add(Slider(parent, "Icon size", 16, 128, 1,
-        function() return A() and A().iconSize or 48 end,
-        function(v) A().iconSize = v end, "%.0f"), 40, ShowsIcon)
-
-    right:Add(Check(parent, "Crop the icon border",
-        function() return A() and A().zoom end,
-        function(v) A().zoom = v end,
-        "Trims the dull edge every game icon ships with."), ROW_H, ShowsIcon)
-
-    right:Add(Check(parent, "Dark outline",
-        function() return A() and A().border end,
-        function(v) A().border = v end), ROW_H, ShowsIcon)
-
-    -- The three things that come off the aura rather than out of the settings, kept
-    -- together because they share one property worth understanding: every one is a
-    -- value this addon is never allowed to read, handed straight to a widget that is.
-    -- That is why they keep working inside an encounter.
-    right:Header("Extras", Always)
-
-    right:Add(Check(parent, "Countdown swipe",
-        function() return A() and A().swipe end,
-        function(v) A().swipe = v end,
-        "The dark sweep around the icon as the buff runs out. Needs the icon, and only "
-        .. "means anything on an alert that holds - a flash is gone before it would."),
-        ROW_H, ShowsIcon)
-
-    right:Add(Check(parent, "Stack count",
-        function() return A() and A().showStacks end,
-        function(v) A().showStacks = v end,
-        "Shown from two stacks upward. The number arrives from the game already "
-        .. "formatted, which is how it can be shown during a fight."), ROW_H, Selected)
-
-    right:Hint("Both are only as good as what the game will show. On a buff it will not "
-               .. "talk about, the alert still fires - it just appears without the sweep "
-               .. "or the count.", Selected)
-
-    right:Header("The whole alert", Always)
-
-    right:Add(Slider(parent, "Opacity", 0.1, 1, 0.05,
-        function() return A() and A().alpha or 1 end,
-        function(v) A().alpha = v end, "%.2f"), 40, Selected)
-
-    right:Add(Slider(parent, "Scale", 0.3, 3, 0.05,
-        function() return A() and A().scale or 1 end,
-        function(v) A().scale = v end, "%.2f"), 40, Selected)
-
-    return { left, right }
-end
-
-local function BuildPlacePanel(parent)
-    local left  = NewColumn(parent, 0, COL_W)
-    local right = NewColumn(parent, COL_W + COL_GAP, COL_W)
-
-    --------------------------------------------------------------------- left
-    left:Header("Where it sits", Always)
-
-    left:Add(Choice(parent, "Anchor to", NBA.ANCHORS,
-        function() return A() and A().anchor or "CENTER" end,
-        function(v) A().anchor = v end), ROW_H, Selected)
-
-    left:Hint("The corner of the screen the offsets below are measured from. Anchoring "
-              .. "to a corner keeps an alert put when the window size changes.", Selected)
-
-    left:Add(Slider(parent, "Across", -1200, 1200, 1,
-        function() return A() and A().x or 0 end,
-        function(v) A().x = v end, "%.0f"), 40, Selected)
-
-    left:Add(Slider(parent, "Up and down", -900, 900, 1,
-        function() return A() and A().y or 0 end,
-        function(v) A().y = v end, "%.0f"), 40, Selected)
-
-    left:Add(Choice(parent, "Layer", NBA.STRATAS,
-        function() return A() and A().strata or "HIGH" end,
-        function(v) A().strata = v end), ROW_H, Selected)
-
-    left:Hint("Raise the layer if something else is drawing on top of this alert.", Selected)
-
-    -------------------------------------------------------------------- right
-    right:Header("Copy this alert's look", Always)
-
-    right:Hint("Takes how it looks and sounds - not the spell, when it fires, what it "
-               .. "says or where it sits - and puts that on every other alert. There is no shared style to inherit "
-               .. "from on purpose - this button is the shortcut instead.", Selected)
-
-    local copyBtn = Button(parent, "Apply this look to every alert", 200, 24, function()
-        local from = A()
-        if not from then return end
-        local n = 0
-        for id, a in pairs(NBA.db.alerts) do
-            if id ~= selectedID then
-                NBA.CopyAlertLook(from, a)
-                n = n + 1
+        items = function()
+            local out = {}
+            for i, e in ipairs(NBA.TtsVoices()) do
+                local chosen = NBA.db.ttsVoice
+                out[#out + 1] = {
+                    text = e.name, checked = e.voiceID == chosen or (chosen == nil and i == 1),
+                    func = function()
+                        NBA.db.ttsVoice = e.voiceID
+                        window:Changed()
+                        Say(e.name)
+                    end,
+                    aside = { icon = "play", tip = "Hear it", func = function() Say(e.name, e.voiceID) end },
+                }
             end
-        end
-        Apply()
-        NBA.RefreshOptions()
-        NBA.Print(("copied that look onto %d other alert%s."):format(n, n == 1 and "" or "s"))
-    end)
-    right:Add(copyBtn, 28, Selected)
-
-    right:Header("Blizzard's Cooldown Manager", Always)
-
-    right:Add(Check(parent, "Fade it out but keep it running",
-        function() return NBA.db and NBA.db.fadeCooldownManager end,
-        function(v)
-            NBA.db.fadeCooldownManager = v
-            NBA.ApplyCooldownManagerFade()
+            if #out == 0 then out[1] = { text = "No voices on this computer", disabled = true } end
+            return out
         end,
-        "Sets its opacity to zero. It keeps updating, which is what lets this addon "
-        .. "read procs during a fight, but nothing is drawn."), ROW_H, Always)
+    })
+    card:Slider(General("ttsRate", { label = "Speed", min = -10, max = 10, step = 1 }))
+    card:Slider(General("ttsVolume", { label = "Volume", min = 0, max = 100, step = 5, format = "%d%%" }))
+    card:Button({ label = "Try it", desc = "Hear nothing? |cff8cd2ff/nba tts|r says why.",
+        button = "Say something", icon = "play", func = function() Say("Text to speech is working") end })
+end
 
-    local cdmNote = Label(parent, "", "GameFontDisableSmall", C.faint)
-    cdmNote:SetWordWrap(true)
-    cdmNote.Refresh = function()
-        if NBA.Watch.BridgeIsLive() then
-            cdmNote:SetText("A display is on. Note that this only helps for the spells the "
-                .. "Cooldown Manager is actually set to track - it cannot read one it is not "
-                .. "showing, however well the game knows it.")
-            cdmNote:SetTextColor(unpack(C.good))
-        else
-            cdmNote:SetText("Every Cooldown Manager display is off. Spells the game will not "
-                .. "answer about directly cannot be seen during a fight without one - turn on "
-                .. "its tracked buffs in Blizzard's own options and add the spells you want.")
-            cdmNote:SetTextColor(unpack(C.warn))
-        end
+--------------------------------------------------------------------------------
+-- Place page
+--------------------------------------------------------------------------------
+
+-- The screen in small: nine points to measure from, and where the alert is.
+local MAP_W, MAP_H = 200, 113
+local AT = { LEFT = { 0, 0.5 }, RIGHT = { 1, 0.5 }, TOP = { 0.5, 1 }, BOTTOM = { 0.5, 0 }, CENTER = { 0.5, 0.5 },
+             TOPLEFT = { 0, 1 }, TOPRIGHT = { 1, 1 }, BOTTOMLEFT = { 0, 0 }, BOTTOMRIGHT = { 1, 0 } }
+
+local function ScreenMap()
+    local holder = CreateFrame("Frame")
+    local map = CreateFrame("Frame", nil, holder)
+    map:SetPoint("LEFT", 0, 0)
+    Kit.Panel(map, 6, Kit.C.well, Kit.C.rim)
+    local points = {}
+    for i, option in ipairs(NBA.ANCHORS) do
+        local b = CreateFrame("Button", nil, map)
+        b.kitLabel = option.label
+        b:SetSize(26, 26)
+        b.dot = Kit.Glyph(b, "disc", 8, Kit.C.faint)
+        b.dot:SetPoint("CENTER")
+        b:SetScript("OnClick", function()
+            A().anchor = option.key
+            window:Changed()
+        end)
+        b:SetScript("OnEnter", function(self)
+            self.dot:SetVertexColor(1, 1, 1)
+            Kit.ShowTip(self, nil, option.label)
+        end)
+        b:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+            holder.Refresh()
+        end)
+        points[i] = b
     end
-    sink[#sink + 1] = cdmNote
-    right:Add(cdmNote, 54, Always)
+    local here = CreateFrame("Frame", nil, map)
+    here:SetSize(14, 9)
+    here:SetFrameLevel(map:GetFrameLevel() + 5)
+    Kit.Round(here, 2, C.gold)
+    local name = Kit.Text(holder, "", 12.5)
+    name:SetPoint("TOPLEFT", MAP_W + 18, -20)
+    local about = Kit.Text(holder, "The numbers below count from here. A corner or an edge keeps the alert put "
+        .. "when the game window changes size.", 11, Kit.C.sub)
+    about:SetPoint("TOPLEFT", name, "BOTTOMLEFT", 0, -6)
+    about:SetPoint("RIGHT")
+    about:SetWordWrap(true)
+    about:SetSpacing(2)
 
-    -- Every alert, not the selected one, which the header says. Placing and the Test
-    -- buttons still show them, or nothing could be set up on a flying mount.
-    right:Header("Hide every alert", Always)
+    holder.Refresh = function()
+        local a = A()
+        local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+        local s = math.min(MAP_W / sw, MAP_H / sh)
+        local w, h = sw * s, sh * s
+        map:SetSize(w, h)
+        for i, option in ipairs(NBA.ANCHORS) do
+            local at, chosen = AT[option.key], a.anchor == option.key
+            points[i]:SetPoint("CENTER", map, "BOTTOMLEFT", 11 + (w - 22) * at[1], 11 + (h - 22) * at[2])
+            points[i].dot:SetVertexColor(unpack(chosen and C.accent or Kit.C.faint))
+            if chosen then name:SetText(option.label) end
+        end
+        local at = AT[a.anchor] or AT.CENTER
+        local x, y = at[1] * w + (a.x or 0) * s, at[2] * h + (a.y or 0) * s
+        here:SetPoint("CENTER", map, "BOTTOMLEFT", math.max(9, math.min(w - 9, x)), math.max(7, math.min(h - 7, y)))
+    end
+    return holder
+end
 
-    for _, opt in ipairs(NBA.HIDE_OPTIONS or {}) do
+local function BuildPlacePage()
+    local page = window:Page({ key = "place", label = "Place", icon = "move" })
+    EmptyCard(page)
+
+    local card = AlertCard(page, "Drag it")
+    card:Button({ label = "Move it on the screen", desc = "This window steps aside until you lock the alerts again.",
+        button = "Unlock", icon = "unlock", func = function() NBA.Display:ToggleLock(false) end })
+
+    card = AlertCard(page, "Set it exactly")
+    card:Custom(ScreenMap(), MAP_H, { label = "Measured from" })
+    card:Slider(Alert("x", { label = "Across", min = -1200, max = 1200, step = 1 }))
+    card:Slider(Alert("y", { label = "Up and down", min = -900, max = 900, step = 1 }))
+    card:Segment(Alert("strata", { label = "Layer", desc = "Raise it if it gets covered.",
+        options = NBA.STRATAS }))
+end
+
+--------------------------------------------------------------------------------
+-- General page
+--------------------------------------------------------------------------------
+local function BuildGeneralPage()
+    local page = window:Page({ key = "general", label = "General", icon = "tune" })
+
+    -- Placing and the Test buttons still show them, or nothing could be set up on a
+    -- flying mount.
+    local card = page:Card("Hide every alert")
+    for _, opt in ipairs(NBA.HIDE_OPTIONS) do
         local key = opt.key
-        right:Add(Check(parent, opt.label,
-            function() return NBA.db and NBA.db.hideWhen and NBA.db.hideWhen[key] end,
-            function(v)
-                NBA.db.hideWhen = NBA.db.hideWhen or {}
-                NBA.db.hideWhen[key] = v and true or false
+        card:Switch({
+            label = opt.label, desc = opt.tip,
+            get = function() return NBA.db.hideWhen[key] end,
+            set = function(v)
+                NBA.db.hideWhen[key] = v
                 if NBA.RecheckHide then NBA.RecheckHide() end
                 NBA.Display:UpdateHidden()
             end,
-            opt.tip), ROW_H, Always)
+            default = function() return NBA.defaults.hideWhen[key] end,
+        })
     end
+    card:Note("Only what is on the screen. Sounds and speech still play.")
 
-    right:Hint("Only what is on the screen. A sound or a spoken cue still plays.", Always)
+    card = page:Card("Blizzard's Cooldown Manager")
+    card:Switch(General("fadeCooldownManager", { label = "Fade it out but keep it running",
+        desc = "Procs can still be read through it in a fight, but nothing of it is drawn." },
+        NBA.ApplyCooldownManagerFade))
+    card:Note(function()
+        if NBA.Watch.BridgeIsLive() then
+            return Paint(C.good, "It is on.") .. " It only helps with the spells it is set to track."
+        end
+        return Paint(C.warn, "All its displays are off.") .. " Many procs cannot be seen in a fight without one. Turn on "
+            .. "its tracked buffs in Blizzard's options and add the spells you want."
+    end)
 
-    right:Header("Tooltips", Always)
+    card = page:Card("Spell ids")
+    Info(card:Switch(General("tooltipIDs", { label = "Show ids on tooltips",
+        desc = "On spells, buffs and items, to find the number an alert needs." })),
+        "Hovering a buff on your own frame gives the buff's own id, which is often not the one a website prints for "
+        .. "the ability. During a fight the game holds ids back, and the line says so.")
 
-    right:Add(Check(parent, "Show spell ids on tooltips",
-        function() return NBA.db and NBA.db.tooltipIDs end,
-        function(v) NBA.db.tooltipIDs = v end,
-        "Puts the id on spell, aura and item tooltips. Hovering a buff on your own "
-        .. "frame is the quickest way to the number an alert needs - and the right "
-        .. "number, which the one printed on a website often is not."), ROW_H, Always)
+    card = page:Card("This window")
+    card:Switch(General("closeInCombat", { label = "Close when a fight starts" }))
+end
 
-    right:Hint("Takes effect at once for tooltips shown from now on. An aura's id is "
-               .. "withheld during a fight, and the line says so rather than vanishing.",
-               Always)
+--------------------------------------------------------------------------------
+-- Side panel: the alert as it looks, and what will happen on a pull
+--------------------------------------------------------------------------------
+local STAGE_H = 226
+local side
 
-    right:Header("This window", Always)
+local function BuildSide(panel)
+    side = {}
+    local title = Kit.Text(panel, "Preview", 12.5)
+    title:SetPoint("TOPLEFT", 15, -14)
+    side.size = Kit.Text(panel, "", 11, Kit.C.sub)
+    side.size:SetPoint("RIGHT", panel, "TOPRIGHT", -15, -20)
+    side.size:SetJustifyH("RIGHT")
 
-    right:Add(Check(parent, "Close when a fight starts",
-        function() return NBA.db and NBA.db.closeInCombat end,
-        function(v) NBA.db.closeInCombat = v end), ROW_H, Always)
+    local stage = CreateFrame("Frame", nil, panel)
+    stage:SetPoint("TOPLEFT", 12, -38)
+    stage:SetSize(SIDE_W - 24, STAGE_H)
+    stage:SetClipsChildren(true)        -- a big alert pops past the edge
+    Kit.Round(stage, 8, { 0.15, 0.17, 0.20, 1 })
+    side.stage = stage
+    side.picture = NBA.Display:CreatePreview(stage)
 
-    return { left, right }
+    side.sample = Kit.Text(panel, "", 10.5, Kit.C.faint)
+    side.sample:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 3, -7)
+
+    side.dot = Kit.Glyph(panel, "disc", 8, C.faint)
+    side.dot:SetPoint("TOPLEFT", stage, "BOTTOMLEFT", 4, -36)
+    side.short = Kit.Text(panel, "", 12.5)
+    side.short:SetPoint("LEFT", side.dot, "RIGHT", 8, 0)
+    side.why = Kit.Text(panel, "", 11, Kit.C.sub)
+    side.why:SetPoint("TOPLEFT", side.dot, "BOTTOMLEFT", 0, -9)
+    side.why:SetWidth(SIDE_W - 32)
+    side.why:SetSpacing(2)
+    side.why:SetWordWrap(true)
+
+    side.test = Kit.Button(panel, "Test this alert", SIDE_W - 24, 30, function()
+        if not Has() then return end
+        NBA.Display:Test(selectedID)
+        NBA.Display:DrawPreview(side.picture, selectedID, SIDE_W - 48, STAGE_H - 24, true)
+    end)
+    side.test:SetIcon("play", 12)
+    side.test:SetPoint("BOTTOM", 0, 12)
+    side.test.tip = "Plays it here and where it sits on your screen."
+end
+
+local function RefreshSide()
+    local a, has = A(), Has()
+    NBA.Display:DrawPreview(side.picture, selectedID, SIDE_W - 48, STAGE_H - 24)
+    local fit = side.picture.fit
+    side.size:SetText(not has and "" or fit < 0.995 and ("Shown at %d%%"):format(fit * 100) or "Actual size")
+    side.sample:SetText(has and a.showStacks and "The 3 stands in for a stack count." or "")
+    local color, short, why = StatusFor(a.spellID)
+    side.dot:SetVertexColor(unpack(color))
+    side.short:SetText(has and short or "No alert chosen")
+    side.why:SetText(has and a.spellID and why or "")
+    side.test:SetGrey(not has)
 end
 
 --------------------------------------------------------------------------------
 -- Window
 --------------------------------------------------------------------------------
-
-local function SelectTab(key)
-    -- Changing tab while the picker is up means the picker is not what you wanted.
-    -- Leaving it open would put a panel behind it and then fight over the clicks.
-    if picker and picker:IsShown() then picker:Hide() end
-    currentKey = key
-    for _, tab in ipairs(tabStrip or {}) do
-        tab.mark:SetShown(tab.key == key)
-        tab.text:SetTextColor(unpack(tab.key == key and C.gold or C.text))
-    end
-    for k, p in pairs(panels) do
-        p.frame:SetShown(k == key)
-    end
-    NBA.RefreshOptions()
+local function Heading(page)
+    if page.key == "general" then return "General", "These apply to every alert." end
+    if not Has() then return "No alerts yet", "Make one, and it shows up in the list on the left." end
+    return AlertName(A()), Sentence(A())
 end
 
-local function BuildTabs(parent)
-    tabStrip = {}
-    local x = 0
-    for _, def in ipairs(TABS) do
-        local tab = Button(parent, def.label, 84, 24, function() SelectTab(def.key) end)
-        tab:SetPoint("TOPLEFT", x, 0)
-        tab.key = def.key
-        tab.mark = tab:CreateTexture(nil, "OVERLAY")
-        tab.mark:SetPoint("BOTTOMLEFT", 0, 0)
-        tab.mark:SetPoint("BOTTOMRIGHT", 0, 0)
-        tab.mark:SetHeight(2)
-        tab.mark:SetColorTexture(unpack(C.accent))
-        tabStrip[#tabStrip + 1] = tab
-        x = x + 86
-    end
-end
+local function Unlocked() return NBA.Display:IsUnlocked() end
 
+-- The window and the move bar take turns. Opening the settings while unlocked should not
+-- leave two lock buttons on screen, and closing them while unlocked puts the bar back,
+-- or that state would have no way out of it.
 local function BuildWindow()
-    local f = CreateFrame("Frame", "nugsBuffAlertOptions", UIParent)
-    f:SetSize(WIDTH, HEIGHT)
-    f:SetPoint("CENTER")
-    f:SetFrameStrata("DIALOG")
-    f:SetMovable(true)
-    f:EnableMouse(true)
-    f:SetClampedToScreen(true)
-    Backdrop(f, C.bg, 1)
-    table.insert(UISpecialFrames, "nugsBuffAlertOptions")
+    window = Kit.Window({
+        name = "nugsBuffAlertOptions", title = "nugsBuffAlert", version = NBA.version,
+        icon = "Interface\\AddOns\\nugsBuffAlert\\icon",
+        width = WIDTH, height = HEIGHT, railWidth = RAIL_W, sideWidth = SIDE_W, tabs = true,
+        heading = Heading,
+        changed = function() NBA.Display:Refresh() end,
+        refreshed = function()
+            RefreshList()
+            RefreshSide()
+            RefreshPicker()
+        end,
+    })
+    -- Alerts are drawn in the same strata, and one that came up after this window opened
+    -- would show through between its layers.
+    window:SetFrameLevel(100)
+    window:Signature("/nba")
+    window:FootButton("Test every alert", "play", function() NBA.Display:TestAll() end)
+    window:FootButton(function() return Unlocked() and "Lock the alerts" or "Unlock to move them" end,
+        function() return Unlocked() and "lock" or "unlock" end,
+        function() NBA.Display:ToggleLock(Unlocked()) end)
 
-    -- The blue tail is the version in every other addon in the suite, not a tagline.
-    HeaderBar(f, "nugsBuffAlert", "v" .. NBA.version)
+    BuildList()
+    BuildSide(window.side)
+    BuildAlertPage()
+    BuildLookPage()
+    BuildSoundPage()
+    BuildPlacePage()
+    BuildGeneralPage()
 
-    ----------------------------------------------------------------- left side
-    local listPanel = Panel(f, C.panel)
-    listPanel:SetPoint("TOPLEFT", 12, -42)
-    listPanel:SetPoint("BOTTOMLEFT", 12, 46)
-    listPanel:SetWidth(LEFT_W)
-
-    local listTitle = Label(listPanel, "Alerts", "GameFontNormal", C.accent)
-    listTitle:SetPoint("TOPLEFT", 10, -8)
-
-    alertList = ScrollArea(listPanel)
-    alertList:SetPoint("TOPLEFT", 2, -30)
-    alertList:SetPoint("BOTTOMRIGHT", -2, 32)
-    alertList.content:SetWidth(LEFT_W - 6)
-
-    emptyLabel = Label(listPanel, "No alerts yet.\nPress New below.",
-                       "GameFontDisableSmall", C.faint)
-    emptyLabel:SetPoint("TOPLEFT", 12, -40)
-    emptyLabel:SetWordWrap(true)
-
-    local newBtn = Button(listPanel, "New", 56, 22, function()
-        local id = NBA.CreateAlert()
-        -- A new alert lands in the "Any spec" group; opening it if it was folded up
-        -- stops the button looking like it did nothing.
-        NBA.db.collapsed[0] = nil
-        SelectAlert(id)
+    window:HookScript("OnShow", function()
+        if moveBar then moveBar:Hide() end
     end)
-    newBtn:SetPoint("BOTTOMLEFT", 6, 6)
-
-    local delBtn = Button(listPanel, "Delete", 60, 22, function()
-        if not selectedID then return end
-        local gone = selectedID
-        NBA.Display:Forget(gone)
-        NBA.DeleteAlert(gone)
-        selectedID = NBA.db.order[1]
-        RebuildAlertList()
-        NBA.RefreshOptions()
+    window:HookScript("OnHide", function()
+        if not NBA.db.locked then NBA.OnLockChanged(false) end
     end)
-    delBtn:SetPoint("LEFT", newBtn, "RIGHT", 4, 0)
-
-    local upBtn = Button(listPanel, "^", 24, 22, function()
-        if selectedID then NBA.MoveAlert(selectedID, -1) RebuildAlertList() end
-    end)
-    upBtn:SetPoint("LEFT", delBtn, "RIGHT", 4, 0)
-
-    local downBtn = Button(listPanel, "v", 24, 22, function()
-        if selectedID then NBA.MoveAlert(selectedID, 1) RebuildAlertList() end
-    end)
-    downBtn:SetPoint("LEFT", upBtn, "RIGHT", 4, 0)
-
-    ---------------------------------------------------------------- right side
-    local tabHolder = CreateFrame("Frame", nil, f)
-    tabHolder:SetPoint("TOPLEFT", listPanel, "TOPRIGHT", 12, 0)
-    tabHolder:SetPoint("RIGHT", f, "RIGHT", -12, 0)
-    tabHolder:SetHeight(24)
-    BuildTabs(tabHolder)
-
-    local content = Panel(f, C.panel)
-    content:SetPoint("TOPLEFT", tabHolder, "BOTTOMLEFT", 0, -6)
-    content:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 46)
-
-    local builders = {
-        alert = BuildAlertPanel,
-        look  = BuildLookPanel,
-        sound = BuildSoundPanel,
-        place = BuildPlacePanel,
-    }
-
-    for _, def in ipairs(TABS) do
-        local scroll = ScrollArea(content)
-        scroll:SetPoint("TOPLEFT", 12, -10)
-        scroll:SetPoint("BOTTOMRIGHT", -8, 10)
-        scroll.content:SetWidth(CONTENT_W)
-
-        local widgets = {}
-        sink = widgets
-        local columns = builders[def.key](scroll.content)
-        sink = nil
-
-        panels[def.key] = { frame = scroll, columns = columns, widgets = widgets }
-        scroll:Hide()
-    end
-
-    -- The picker overlays the settings area rather than the whole window, so the
-    -- alert list stays visible and you can see which alert you are picking for.
-    picker = BuildPicker(content)
-
-    --------------------------------------------------------------- bottom bar
-    local unlockBtn = Button(f, "", 150, 24, function()
-        NBA.Display:ToggleLock(NBA.Display:IsUnlocked())
-    end)
-    unlockBtn:SetPoint("BOTTOMLEFT", 12, 12)
-    f.unlockBtn = unlockBtn
-
-    local testBtn = Button(f, "Test all", 90, 24, function()
-        NBA.Display:TestAll()
-    end)
-    testBtn:SetPoint("LEFT", unlockBtn, "RIGHT", 6, 0)
-
-    local testOne = Button(f, "Test this one", 110, 24, function()
-        if selectedID then NBA.Display:Test(selectedID) end
-    end)
-    testOne:SetPoint("LEFT", testBtn, "RIGHT", 6, 0)
-
-    -- Down here rather than only on the Place tab. It is the one setting that helps
-    -- somebody who has not worked out yet that spells have ids, and a setting like that
-    -- is no use two clicks inside a tab they have no reason to open.
-    local idCheck
-    idCheck = CreateFrame("Button", nil, f)
-    idCheck:SetSize(180, ROW_H)
-    idCheck:SetPoint("BOTTOMRIGHT", -12, 12)
-
-    local idBox = CreateFrame("Frame", nil, idCheck)
-    idBox:SetSize(14, 14)
-    idBox:SetPoint("RIGHT", 0, 0)
-    Backdrop(idBox, C.input, 1)
-
-    local idFill = idBox:CreateTexture(nil, "ARTWORK")
-    idFill:SetPoint("TOPLEFT", 3, -3)
-    idFill:SetPoint("BOTTOMRIGHT", -3, 3)
-    idFill:SetColorTexture(unpack(C.accent))
-
-    local idText = Label(idCheck, "Spell ids on tooltips", "GameFontDisableSmall", C.faint)
-    idText:SetPoint("RIGHT", idBox, "LEFT", -6, 0)
-    idText:SetJustifyH("RIGHT")
-
-    idCheck:SetScript("OnClick", function()
-        NBA.db.tooltipIDs = not NBA.db.tooltipIDs
-        NBA.RefreshOptions()
-    end)
-    idCheck:SetScript("OnEnter", function(self)
-        idText:SetTextColor(1, 1, 1)
-        GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT")
-        GameTooltip:AddLine("Spell ids on tooltips")
-        GameTooltip:AddLine("Hovering a buff shows the id an alert needs - and the buff's "
-            .. "own id, which is often not the one a website prints for the ability.",
-            0.8, 0.8, 0.8, true)
-        GameTooltip:Show()
-    end)
-    idCheck:SetScript("OnLeave", function()
-        idText:SetTextColor(unpack(C.faint))
-        GameTooltip:Hide()
-    end)
-    idCheck.Refresh = function() idFill:SetShown(NBA.db.tooltipIDs and true or false) end
-    f.idCheck = idCheck
-
-    -- A frame created with CreateFrame is shown from birth, so without this the first
-    -- /nba builds a visible window and then toggles it straight back off, and the
-    -- command has to be typed twice.
-    f:Hide()
-
-    window = f
-    return f
-end
-
---------------------------------------------------------------------------------
-
-RelayoutAll = function()
-    for _, p in pairs(panels) do
-        local tallest = 0
-        -- Twice, and not out of superstition. A wrapped FontString cannot report its
-        -- height until it has been given the width it wraps to, and the width is set
-        -- by the pass that is asking. The first pass therefore measures some labels
-        -- at one line; the second measures them all correctly, because every width is
-        -- already applied by then. It is a few dozen SetPoints, once per refresh.
-        for _ = 1, 2 do
-            tallest = 0
-            for _, col in ipairs(p.columns) do
-                tallest = math.max(tallest, col:Layout())
-            end
-        end
-        p.frame.content:SetHeight(math.max(1, tallest + 12))
-        p.frame.content:SetWidth(CONTENT_W)
-        p.frame:UpdateBar()
-    end
+    window:Open("alert")
 end
 
 function NBA.RefreshOptions()
-    if not window or not window:IsShown() then return end
+    if window then window:Refresh() end
+end
 
-    -- A selection that survived a delete points at nothing. Falling back to the first
-    -- alert is better than every getter having to guard.
-    if not NBA.db.alerts[selectedID or -1] then
-        selectedID = NBA.db.order[1]
-    end
+local function OpenWindow()
+    if not window then BuildWindow() end
+    window:Show()
+    window:Raise()
+end
 
-    local has = selectedID ~= nil
-    emptyLabel:SetShown(not has)
-
-    -- The picker owns the content area while it is up. Without this the refresh that
-    -- follows choosing a spell would put the panel back underneath it.
-    local hidden = picker and picker:IsShown()
-    for _, p in pairs(panels) do
-        -- A hidden control cannot be clicked into a nil, which is the whole guard for
-        -- the zero-alerts case.
-        p.frame:SetShown(has and not hidden and p == panels[currentKey])
-    end
-
-    if has then
-        for _, w in ipairs(panels[currentKey].widgets) do
-            if w.Refresh then w.Refresh() end
-        end
-        RelayoutAll()
-    end
-
-    window.unlockBtn:SetLabel(NBA.Display:IsUnlocked() and "Lock the alerts"
-                                                       or "Unlock to move them")
-    -- Lives on the window rather than in a panel's widget list, so it refreshes here.
-    if window.idCheck then window.idCheck.Refresh() end
-    RebuildAlertList()
+function NBA.ToggleOptions()
+    if window and window:IsShown() then window:Hide() else OpenWindow() end
 end
 
 --------------------------------------------------------------------------------
@@ -2526,55 +1307,8 @@ end
 -- Placing alerts means dragging boxes that this window is usually sitting on top of,
 -- so it gets out of the way on its own: unlocking hides it and puts up a small bar
 -- instead, and locking brings it back exactly where it was.
---
--- Deliberately not a saved position. It moves if it is in the way and starts near the
--- top of the screen next time; persisting it would mean a saved variable nobody would
--- ever go looking for.
 --------------------------------------------------------------------------------
-
-local moveBar
 local windowWasOpen = false
-
-local function BuildMoveBar()
-    local f = CreateFrame("Frame", "nugsBuffAlertMoveBar", UIParent)
-    f:SetSize(320, 34)
-    f:SetPoint("TOP", 0, -120)
-    f:SetFrameStrata("DIALOG")
-    -- Dragging, from the shared nugsMove.lua. See the note at the top of it.
-    NBA.InstallMove(f, { label = "this window" })
-    f:SetClampedToScreen(true)
-    Backdrop(f, C.bg, 1)
-
-    local accent = f:CreateTexture(nil, "OVERLAY")
-    accent:SetPoint("TOPLEFT", 0, 0)
-    accent:SetPoint("TOPRIGHT", 0, 0)
-    accent:SetHeight(2)
-    accent:SetColorTexture(unpack(C.accent))
-
-    local label = Label(f, "Drag the alerts where you want them",
-                        "GameFontHighlightSmall", C.text)
-    label:SetPoint("LEFT", 12, 0)
-
-    local lockBtn = Button(f, "Lock", 70, 22, function()
-        NBA.Display:ToggleLock(true)
-    end)
-    lockBtn:SetPoint("RIGHT", -10, 0)
-
-    -- Escape locks rather than merely dismissing the bar: hiding it while things were
-    -- still unlocked would leave nothing on screen to end that state with.
-    f:SetScript("OnKeyDown", function(self, key)
-        if key == "ESCAPE" and not InCombatLockdown() then
-            SafePropagate(self, false)
-            NBA.Display:ToggleLock(true)
-        else
-            SafePropagate(self, true)
-        end
-    end)
-    ListenForKeys(f)
-
-    moveBar = f
-    return f
-end
 
 -- Called by Display whenever the lock changes, from any source: this window, the
 -- minimap button's right click, or the slash command.
@@ -2584,10 +1318,6 @@ end
 -- pass re-read `window:IsShown()` from inside the Hide that was still running, found
 -- false, and overwrote the `true` the first pass had just recorded. Locking then had
 -- nothing telling it the window had been open, and never brought it back.
---
--- The hook still matters on its own: closing the window by hand while the alerts are
--- unlocked has to put the move bar up, or there is nothing left on screen to lock
--- with. That path is a fresh call and passes the guard.
 local inLockChange = false
 
 function NBA.OnLockChanged(locked, inCombat)
@@ -2597,17 +1327,21 @@ function NBA.OnLockChanged(locked, inCombat)
     if not locked then
         windowWasOpen = window and window:IsShown()
         if window then window:Hide() end
-        if not moveBar then BuildMoveBar() end
+        if not moveBar then
+            moveBar = Kit.MoveBar({
+                name = "nugsBuffAlertMoveBar", title = "Placing your alerts",
+                hint = "Drag each one where you want it, then lock them.",
+                lock = "Lock the alerts", onLock = function() NBA.Display:ToggleLock(true) end,
+            })
+        end
         moveBar:Show()
     else
         if moveBar then moveBar:Hide() end
         -- Only reopened if it was open to begin with. Unlocking from the slash command
         -- should not conjure a settings window on locking, and neither should a pull.
-        if windowWasOpen and window and not inCombat then
-            window:Show()
-            NBA.RefreshOptions()
-        end
+        if windowWasOpen and window and not inCombat then window:Show() end
         windowWasOpen = false
+        NBA.RefreshOptions()
     end
 
     inLockChange = false
@@ -2615,75 +1349,8 @@ end
 
 --------------------------------------------------------------------------------
 
--- Builds the window once and hooks it once. Hooked here rather than inside
--- BuildWindow because moveBar is declared in this block: a closure written above its
--- declaration would bind to a nil global instead, silently, until somebody clicked it.
---
--- The two hooks keep the pair consistent whichever one the player acts on. Opening
--- the settings while unlocked should not leave two lock buttons on screen, and closing
--- the settings while unlocked should put the bar back rather than leaving that state
--- with no way out of it.
-local function EnsureWindow()
-    if window then return end
-    BuildWindow()
-    selectedID = NBA.db.order[1]
-    SelectTab(currentKey)
-    window:HookScript("OnShow", function()
-        if moveBar then moveBar:Hide() end
-    end)
-    window:HookScript("OnHide", function()
-        if picker then picker:Hide() end
-        if not NBA.db.locked then NBA.OnLockChanged(false) end
-    end)
-end
-
-function NBA.ToggleOptions()
-    EnsureWindow()
-    if window:IsShown() then
-        window:Hide()
-    else
-        window:Show()
-        NBA.RefreshOptions()
-    end
-end
-
---------------------------------------------------------------------------------
--- A stub in the Blizzard settings list so the addon is findable there; the real
--- controls live in our own window, which stays movable.
---------------------------------------------------------------------------------
-
 function NBA.InitOptions()
-    if not (Settings and Settings.RegisterCanvasLayoutCategory) then return end
-
-    local panel = CreateFrame("Frame")
-    panel.name = "nugsBuffAlert"
-
-    local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", 16, -16)
-    title:SetText("nugsBuffAlert")
-
-    local note = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    note:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
-    note:SetPoint("RIGHT", panel, "RIGHT", -16, 0)
-    note:SetJustifyH("LEFT")
-    note:SetText("Text and icon alerts when a buff or proc comes up." ..
-        "\n\nAll settings live in the nugsBuffAlert window - open it with the button "
-        .. "below or with |cffffd479/nba|r.")
-
-    local open = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    open:SetSize(220, 24)
-    open:SetPoint("TOPLEFT", note, "BOTTOMLEFT", 0, -16)
-    open:SetText("Open nugsBuffAlert options")
-    open:SetScript("OnClick", function()
-        if SettingsPanel and SettingsPanel:IsShown() then HideUIPanel(SettingsPanel) end
-        EnsureWindow()
-        window:Show()
-        NBA.RefreshOptions()
-    end)
-
-    local category = Settings.RegisterCanvasLayoutCategory(panel, "nugsBuffAlert")
-    category.ID = "nugsBuffAlert"
-    Settings.RegisterAddOnCategory(category)
+    Kit.GameSettings("nugsBuffAlert", "Text and icon alerts when a buff or proc comes up.", "/nba", OpenWindow)
 end
 
 local combat = CreateFrame("Frame")

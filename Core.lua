@@ -146,14 +146,29 @@ NBA.MODES = {
     { key = "hold",  label = "Stay while it is up" },
 }
 
-NBA.OUTLINES = { "NONE", "OUTLINE", "THICKOUTLINE" }
-
-NBA.ANCHORS = {
-    "CENTER", "TOP", "BOTTOM", "LEFT", "RIGHT",
-    "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT",
+NBA.OUTLINES = {
+    { key = "NONE",         label = "None"  },
+    { key = "OUTLINE",      label = "Thin"  },
+    { key = "THICKOUTLINE", label = "Thick" },
 }
 
-NBA.STRATAS = { "MEDIUM", "HIGH", "DIALOG" }
+NBA.ANCHORS = {
+    { key = "CENTER",      label = "Centre"              },
+    { key = "TOP",         label = "Top edge"            },
+    { key = "BOTTOM",      label = "Bottom edge"         },
+    { key = "LEFT",        label = "Left edge"           },
+    { key = "RIGHT",       label = "Right edge"          },
+    { key = "TOPLEFT",     label = "Top left corner"     },
+    { key = "TOPRIGHT",    label = "Top right corner"    },
+    { key = "BOTTOMLEFT",  label = "Bottom left corner"  },
+    { key = "BOTTOMRIGHT", label = "Bottom right corner" },
+}
+
+NBA.STRATAS = {
+    { key = "MEDIUM", label = "Lower"  },
+    { key = "HIGH",   label = "Normal" },
+    { key = "DIALOG", label = "Higher" },
+}
 
 --------------------------------------------------------------------------------
 -- The alert
@@ -588,15 +603,16 @@ function NBA.SpeechBlocked()
 end
 
 -- Returns true when something was actually said, plus the reason when it was not, so a
--- failure can be reported rather than swallowed.
-function NBA.Speak(text)
+-- failure can be reported rather than swallowed. `voiceID` is for hearing a voice before
+-- choosing it; without one it is the chosen voice.
+function NBA.Speak(text, voiceID)
     if not text or text == "" then return nil, "nothing to say" end
     if not (C_VoiceChat and C_VoiceChat.SpeakText) then
         return false, "this client has no C_VoiceChat.SpeakText"
     end
 
     local db = NBA.db
-    local voiceID = db and db.ttsVoice
+    if voiceID == nil then voiceID = db and db.ttsVoice end
     if voiceID == nil then
         -- Not stored on first use: whichever voice the client lists first is a better
         -- default than refusing to speak, and saving it would freeze a choice the

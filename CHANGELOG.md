@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.0
+
+- **A new settings window.** Redrawn from scratch, with your alerts listed by spec on the
+  left and a live preview of the one you're editing on the right.
+- Hear a voice before you choose it.
+- A small map of the screen for choosing where an alert is anchored.
+- Hiding while flying, in a vehicle or in pet battles is on a General page, which works
+  before you've made any alerts.
+- A wrong spell ID, or a sound file that won't play, says so in the window instead of in
+  chat.
+
 ## 1.6.1
 
 - **WoW Forever: alerts can be pinned to a spec.** Your spec there is the talent tree with
