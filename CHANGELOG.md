@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1
+
+- The note under the screen map, about where an alert is anchored, is no longer cut off
+  after its first line.
+
 ## 1.7.0
 
 - **A new settings window.** Redrawn from scratch, with your alerts listed by spec on the

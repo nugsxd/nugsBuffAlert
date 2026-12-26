@@ -1091,7 +1091,9 @@ local function ScreenMap()
     local about = Kit.Text(holder, "The numbers below count from here. A corner or an edge keeps the alert put "
         .. "when the game window changes size.", 11, Kit.C.sub)
     about:SetPoint("TOPLEFT", name, "BOTTOMLEFT", 0, -6)
-    about:SetPoint("RIGHT")
+    -- A width of its own. Given its words before anything told it how wide it was, the game
+    -- kept it at the one line they made then, and cut the rest off.
+    about:SetWidth(176)
     about:SetWordWrap(true)
     about:SetSpacing(2)
 
