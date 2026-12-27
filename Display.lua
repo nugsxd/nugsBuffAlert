@@ -186,7 +186,6 @@ local function BuildFrame(id)
     -- it asserts that a frame nobody is holding is not moving, rather than closing one
     -- more route by which a move could be left running.
     NBA.InstallMove(f, {
-        label = "an alert",
         -- The mouse belongs to the lock state, not to this call: an alert takes clicks
         -- only while unlocked, so every click lands in the world the rest of the time.
         mouse   = false,

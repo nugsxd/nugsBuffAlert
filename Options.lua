@@ -747,7 +747,7 @@ local function BuildAlertPage()
     card:Note(WARN .. "This buff's stacks cannot be read during a fight,|r so with a number here the alert stays "
         .. "quiet in combat. Clear it and the alert fires. It can still show the count.",
         function() return (A().minStacks or 0) > 1 and NBA.SpellIsReadable(A().spellID) == false end)
-    card:Note("Not every buff lets its stacks be read. With it up, |cff8cd2ff/nba stacks|r tells you.",
+    card:Note("Not every buff lets its stacks be read. If this one never fires in a fight, clear the number.",
         function() return (A().minStacks or 0) > 1 and NBA.SpellIsReadable(A().spellID) ~= false end)
 
     card = AlertCard(page, "When it fires")
@@ -936,7 +936,7 @@ end
 local function Say(text, voiceID)
     local said, why = NBA.Speak(text, voiceID)
     if said == false then
-        NBA.Print("nothing was said - " .. tostring(why) .. ". Run |cff6fc2ff/nba tts|r for the whole picture.")
+        NBA.Print("nothing was said - " .. tostring(why) .. ".")
     end
 end
 
@@ -1043,7 +1043,7 @@ local function BuildSoundPage()
     })
     card:Slider(General("ttsRate", { label = "Speed", min = -10, max = 10, step = 1 }))
     card:Slider(General("ttsVolume", { label = "Volume", min = 0, max = 100, step = 5, format = "%d%%" }))
-    card:Button({ label = "Try it", desc = "Hear nothing? |cff8cd2ff/nba tts|r says why.",
+    card:Button({ label = "Try it", desc = "If something is in the way, the chat says what.",
         button = "Say something", icon = "play", func = function() Say("Text to speech is working") end })
 end
 

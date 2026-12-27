@@ -53,8 +53,6 @@ end
 local issecretvalue = _G.issecretvalue
 local issecrettable = _G.issecrettable
 
-NBA.secretsExist = (issecretvalue ~= nil)
-
 local function Plain(v)
     if v == nil then return nil end
     if issecretvalue and issecretvalue(v) then return nil end
@@ -551,7 +549,6 @@ local function TtsStatusName(code)
     end
     return tostring(code)
 end
-NBA.TtsStatusName = TtsStatusName
 
 local function TtsSucceeded(code)
     -- No return at all is the old shape and is treated as success; a returned code is
@@ -644,78 +641,6 @@ function NBA.Speak(text, voiceID)
     local blocked = NBA.SpeechBlocked()
     if blocked then return false, blocked end
     return true
-end
-
--- Everything the speech path can be asked, printed. Which of these is wrong is not
--- something either of us can work out by reading the code, and a silent failure is
--- exactly the kind this addon is supposed to refuse to have.
-function NBA.TtsReport()
-    NBA.Print("text to speech:")
-
-    if not C_VoiceChat then
-        print("  |cffdd5555C_VoiceChat does not exist on this client.|r")
-        return
-    end
-    print(("  SpeakText %s    GetTtsVoices %s")
-          :format(C_VoiceChat.SpeakText and "|cff55dd55yes|r" or "|cffdd5555no|r",
-                  C_VoiceChat.GetTtsVoices and "|cff55dd55yes|r" or "|cffdd5555no|r"))
-
-    if C_VoiceChat.GetTtsVoices then
-        local ok, list = pcall(C_VoiceChat.GetTtsVoices)
-        if not ok then
-            print("  |cffdd5555GetTtsVoices errored:|r " .. tostring(list))
-        elseif type(list) ~= "table" then
-            print("  |cffdd5555GetTtsVoices returned " .. type(list) .. "|r")
-        else
-            print(("  voices: %d"):format(#list))
-            for index, voice in ipairs(list) do
-                print(("    [%d] id=%s  %s"):format(index, tostring(voice.voiceID),
-                                                    tostring(voice.name)))
-            end
-        end
-    end
-
-    -- The verdict first. Everything below it is the working out.
-    local blocked = NBA.SpeechBlocked()
-    print("  verdict: " .. (blocked and ("|cffdd5555" .. blocked .. "|r")
-                                     or "|cff55dd55nothing is in the way|r"))
-
-    local db = NBA.db
-    print(("  chosen voice %s   speed %s   volume %s")
-          :format(tostring(db and db.ttsVoice), tostring(db and db.ttsRate),
-                  tostring(db and db.ttsVolume)))
-
-    -- Only the parts of the voice chat state that can actually silence speech. The
-    -- rest of that namespace was dumped here while the cause of a silent feature was
-    -- being hunted; the cause turned out to be a wrong argument list in this addon,
-    -- and a shipped diagnostic should answer the question rather than record the hunt.
-    for _, key in ipairs({ "IsEnabled", "IsDeafened", "GetOutputVolume" }) do
-        if C_VoiceChat[key] then
-            local ok, value = pcall(C_VoiceChat[key])
-            print(("  %s = %s"):format(key, ok and tostring(value) or "?"))
-        end
-    end
-
-
-    -- Called directly rather than through Speak, so the raw return is visible. "No
-    -- return at all" and "returned Success" are different facts and the wrapper was
-    -- flattening them into one cheerful message.
-    local voiceID = db and db.ttsVoice
-    if voiceID == nil then
-        local list = NBA.TtsVoices()
-        voiceID = list[1] and list[1].voiceID
-    end
-    if voiceID ~= nil then
-        local ok, raw = pcall(C_VoiceChat.SpeakText, voiceID, "Text to speech is working",
-                              (db and db.ttsRate) or 0, (db and db.ttsVolume) or 100)
-        if not ok then
-            print("  speak attempt: |cffdd5555error|r " .. tostring(raw))
-        else
-            print("  speak attempt returned: "
-                  .. (raw == nil and "|cffe0b040nothing at all|r"
-                                 or ("|cff55dd55" .. tostring(TtsStatusName(raw)) .. "|r")))
-        end
-    end
 end
 
 -- PlaySoundFile returns nothing at all for a file that is not there, and a handle
@@ -909,60 +834,11 @@ local function HandleSlash(msg)
         NBA.Display:TestAll()
         NBA.Print("firing every alert that applies to this spec.")
 
-    elseif cmd == "scan" then
-        -- The one thing worth having outside the options window: it answers
-        -- "what is the id of the thing currently on me", which is the question
-        -- every alert starts with.
-        local unit = (rest ~= "" and rest) or "player"
-        local list, skipped, err = NBA.ScanAuras(unit)
-        if not list then
-            NBA.Print(err or "nothing to scan there.")
-        else
-            NBA.Print(("auras readable on %s right now:"):format(unit))
-            for _, e in ipairs(list) do
-                print(("  |cff6fc2ff%d|r  %s%s"):format(e.spellID, e.name,
-                      e.harmful and "  |cff999999(debuff)|r" or ""))
-            end
-            if skipped > 0 then
-                NBA.Print(("%d more were on the unit but could not be read - try again out of combat.")
-                          :format(skipped))
-            end
-        end
-
-    elseif cmd == "bridge" then
-        NBA.BridgeReport()
-
-    elseif cmd == "stacks" then
-        NBA.StackProbe()
-
-    elseif cmd == "cdm" then
-        NBA.CooldownDump(rest)
-
-    elseif cmd == "spell" then
-        NBA.SpellReport(rest)
-
-    elseif cmd == "tts" then
-        NBA.TtsReport()
-
-    elseif cmd == "debug" then
-        NBA.debug = not NBA.debug
-        NBA.Print(NBA.debug
-            and "printing every change of state, with how long after the aura event it "
-                .. "arrived. Run it again to stop."
-            or "quiet again.")
-
     elseif cmd == "help" then
         NBA.Print("commands:")
         print("  |cff6fc2ff/nba|r - open the settings")
         print("  |cff6fc2ff/nba unlock|r / |cff6fc2ff/nba lock|r - move the alerts around")
         print("  |cff6fc2ff/nba test|r - fire every alert once")
-        print("  |cff6fc2ff/nba scan [unit]|r - list the aura ids readable on a unit")
-        print("  |cff6fc2ff/nba debug|r - print every state change and how late it was")
-        print("  |cff6fc2ff/nba bridge|r - what the Cooldown Manager bridge can see right now")
-        print("  |cff6fc2ff/nba stacks|r - whether a buff's stack count can be read or only shown")
-        print("  |cff6fc2ff/nba cdm [name]|r - every id the Cooldown Manager holds for a spell")
-        print("  |cff6fc2ff/nba spell <id>|r - whether one spell can be tracked, and how")
-        print("  |cff6fc2ff/nba tts|r - why text to speech is or is not working")
 
     else
         NBA.Print("unknown command. Try |cff6fc2ff/nba help|r.")

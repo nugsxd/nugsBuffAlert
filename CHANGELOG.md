@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.0
+
+- **"Try it" tells you what's in the way.** If a spoken alert can't be heard, the chat says
+  why.
+- **Fewer commands.** `scan`, `spell`, `stacks`, `tts`, `debug` and the other troubleshooting
+  commands are gone. Pick buffs in the settings window instead. `/nba`, lock, unlock and test
+  still work.
+- Fixed an error that could come up as a window closed under your mouse.
+
 ## 1.7.1
 
 - The note under the screen map, about where an alert is anchored, is no longer cut off

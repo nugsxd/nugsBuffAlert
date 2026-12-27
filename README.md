@@ -39,12 +39,6 @@ shrink: an alert has a position and a look, and that is all.
 | `/nba` | open/close the options window |
 | `/nba unlock` / `/nba lock` | move the alerts around |
 | `/nba test` | fire every alert once |
-| `/nba scan [unit]` | list the aura ids readable on a unit right now |
-| `/nba spell <id>` | whether one spell can be tracked, and how |
-| `/nba bridge` | what the Cooldown Manager bridge can currently see |
-| `/nba stacks` | whether a buff's stack count can be read or only shown |
-| `/nba tts` | why text to speech is or is not being heard |
-| `/nba debug` | print every change of state and how late it arrived |
 
 ## What it can and cannot see
 
@@ -84,8 +78,7 @@ Two consequences worth stating plainly:
 **A stack threshold only works where the count is readable.** A spell reached only
 through the Cooldown Manager gives an aura to point at but nothing readable about it,
 so a number in that box can never be met during a fight and the alert stays quiet. The
-options window says so when that combination is set; `/nba stacks` says which case a
-given buff is in.
+options window says so when that combination is set.
 
 **Two spells that share a name, or share a Cooldown Manager entry's spell id, cannot
 be told apart** and are refused rather than guessed at. Pick the buff off yourself out
